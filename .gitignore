@@ -4,3 +4,17 @@ trustdesk_seed.db
 __pycache__/
 .DS_Store
 
+.env
+venv/
+.venv/
+*.py[cod]
+.pytest_cache/
+backups/
+*.bak
+*.dump
+*.zip
+
+# Local temporary files
+URL
+test_ticket.py
+docs/*.backup_*
