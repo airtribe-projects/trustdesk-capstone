@@ -1,0 +1,64 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: trustdesk
+      POSTGRES_USER: trustdesk
+      POSTGRES_PASSWORD: trustdesk_local
+    ports: ["5432:5432"]
+    volumes: [trustdesk_db:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trustdesk -d trustdesk"]
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    volumes: [trustdesk_redis:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  backend:
+    build: ./backend
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://trustdesk:trustdesk_local@db:5432/trustdesk
+      REDIS_URL: redis://redis:6379/0
+      TRUSTDESK_DATA_DIR: /data
+    ports: ["8000:8000"]
+    volumes: ["./backend:/app", "./data:/data:ro"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    command: sh -c "alembic upgrade head && python -m app.bootstrap && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+
+  worker:
+    build: ./backend
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://trustdesk:trustdesk_local@db:5432/trustdesk
+      REDIS_URL: redis://redis:6379/0
+      TRUSTDESK_DATA_DIR: /data
+    volumes: ["./backend:/app", "./data:/data:ro"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    command: celery -A app.worker.celery_app worker --loglevel=info --pool=solo
+
+  frontend:
+    build: ./frontend
+    environment:
+      VITE_API_BASE_URL: http://localhost:8000/api/v1
+    ports: ["5173:5173"]
+    volumes: ["./frontend:/app", "/app/node_modules"]
+    depends_on: [backend]
+    command: npm run dev -- --host 0.0.0.0
+
+volumes:
+  trustdesk_db:
+  trustdesk_redis:

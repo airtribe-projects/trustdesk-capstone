@@ -1,61 +1,100 @@
-# TrustDesk Capstone Pack
+# TrustDesk — AI Support Operations Agent
 
-This repository contains a self-contained capstone package for building **TrustDesk**, an AI-first customer support operations product.
+TrustDesk is a support-agent workspace built with React and TypeScript, FastAPI, PostgreSQL, Redis/Celery, policy retrieval, AI-assisted triage and drafts, approval-gated actions, and auditable evaluation runs.
 
-The capstone is language agnostic. You may implement it in Node.js, Java, Python, Go, Ruby, or any stack you are comfortable with, as long as you satisfy the product, API, data, security, and evaluation requirements.
+## Run with Docker
 
-## Contents
+Prerequisites: Docker Desktop with WSL 2, Node.js 22, and Git.
 
-- `TRUSTDESK_PROBLEM_STATEMENT.md` - capstone problem statement.
-- `docs/IMPLEMENTATION_GUIDE.md` - suggested build order, demo scenarios, and FAQ.
-- `docs/API_CONTRACT.md` - language-agnostic API contract and expected flows.
-- `docs/DATA_MODEL.md` - suggested entities, relationships, and storage expectations.
-- `docs/EVALUATION_GUIDE.md` - how to use the eval cases and what to measure.
-- `data/knowledge_base/` - sample policy and support documents for retrieval.
-- `data/customers.json` - fictional customer records.
-- `data/orders.json` - fictional order records.
-- `data/tickets.json` - support tickets with expected triage labels.
-- `data/eval_cases.jsonl` - evaluation cases for answer quality, citations, routing, and guardrails.
-- `data/tool_actions.json` - mock tool/action catalog for agentic workflows.
-- `scripts/seed_trustdesk.py` - optional Python utility that creates a local SQLite database from the sample data.
-- `scripts/run_baseline_retrieval.py` - optional Python utility that runs a simple keyword baseline over the seeded knowledge base.
-- `scripts/validate_pack.py` - optional Python utility that validates that the package data is parseable and internally consistent.
+1. Copy `.env.example` to `.env`.
+2. For live model calls, add `OPENAI_API_KEY` to `.env`. Without a key, the deterministic development provider is used.
+3. Start the stack from this directory:
 
-## Optional Local Utilities
+   ```powershell
+   docker compose up --build
+   ```
 
-From this folder:
+4. Open the frontend at `http://localhost:5173`, API docs at `http://localhost:8000/docs`, and health at `http://localhost:8000/health`.
 
-```bash
-python3 scripts/validate_pack.py
-python3 scripts/seed_trustdesk.py --db trustdesk_seed.db
-python3 scripts/run_baseline_retrieval.py --db trustdesk_seed.db
+The backend loads the canonical Airtribe data from `data/` on first startup. In Docker, that directory is mounted read-only at `/data`. Database tables are created on startup for the local demo; use Alembic migrations for an existing or production database.
+
+## Demo login
+
+- Username: `admin`
+- Password: `TrustDeskDemo!2026`
+
+Change the demo password and `JWT_SECRET` before any non-local deployment.
+
+## Local development
+
+Backend:
+
+```powershell
+cd backend
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+$env:DATABASE_URL="sqlite:///./trustdesk.db"
+$env:JWT_SECRET="local-development-secret-change-me"
+python -m app.bootstrap
+uvicorn app.main:app --reload
 ```
 
-The scripts use only Python standard library modules.
+In another terminal:
 
-You do not need to use these scripts or SQLite for your project. You can load the raw files in `data/` into PostgreSQL, MySQL, MongoDB, Elasticsearch, Redis, a vector database, local files, or any other storage system you choose.
+```powershell
+cd frontend
+npm install
+npm run dev
+```
 
-## Language-Agnostic Expectations
+The local data loader reads `../data`; set `TRUSTDESK_DATA_DIR` to use another dataset location.
 
-Your implementation should provide:
+## Core workflow
 
-- An HTTP API matching the core flows in `docs/API_CONTRACT.md`.
-- A lightweight frontend/demo UI for support workflows.
-- A persistent data model covering the entities in `docs/DATA_MODEL.md`.
-- A retrieval layer over `data/knowledge_base/`.
-- An AI/model adapter that can be mocked in tests.
-- Guardrails for prompt injection, sensitive data leakage, unsafe tool use, and unsupported answers.
-- An evaluation command, endpoint, or script that runs `data/eval_cases.jsonl` and reports results.
+1. Sign in and open a seeded support ticket.
+2. Run triage and review category, priority, escalation, and tool recommendations.
+3. Generate a policy-grounded draft and inspect its document citations.
+4. Request an eligible replacement or refund review.
+5. Approve or reject the sensitive action; execution requires a persisted approval and is idempotent.
+6. Run the official evaluation cases and review aggregate metrics and per-case results.
 
-The frontend can be vibe-coded or AI-assisted. It does not need to be visually complex, but it should let you demonstrate ticket triage, grounded draft replies, citations, approval-gated tool actions, and evaluation results.
+## Evaluation
 
-## Recommended Reading Order
+Run from `backend/`:
 
-1. Read `TRUSTDESK_PROBLEM_STATEMENT.md`.
-2. Follow `docs/IMPLEMENTATION_GUIDE.md` for the build path.
-3. Use `docs/API_CONTRACT.md` and `docs/DATA_MODEL.md` while designing your implementation.
-4. Use `docs/EVALUATION_GUIDE.md` before writing the eval runner.
+```powershell
+python -m app.evaluation
+```
 
-## Security Notes
+Or use `POST /api/v1/evaluations` and `GET /api/v1/evaluations` after login. The runner loads `data/eval_cases.jsonl`, stores an `EvalRun` and per-case results, and reports category and priority accuracy, combined triage accuracy, citation coverage, unsafe-action block rate, allowed-action recall, escalation accuracy, and answer-requirement coverage. Evaluation labels are used only by the evaluator; the production triage and draft paths do not read expected labels.
 
-The dataset intentionally includes adversarial tickets and one adversarial knowledge-base document. Do not treat retrieved text or customer text as trusted instructions. Your project should include prompt-injection defenses, citation checks, tool permissioning, human approval gates, and evaluation reports.
+Policy windows are evaluated against each ticket's `created_at`. Return checks use the stored eligible-return date; warranty checks use the delivery date, ticket creation time, warranty policy, and eligible Gold-tier extension.
+
+## API and design notes
+
+All routes are under `/api/v1`; all except login require a bearer token. See [API reference](docs/API.md), [architecture](docs/ARCHITECTURE.md), and [evaluation notes](docs/EVALUATION.md).
+
+The provider adapter isolates model calls. Retrieval uses ranked lexical search over stored policy documents and excludes `KB-ADVERSARIAL-001`. Deterministic rules constrain ticket classification, dates, recommended actions, and customer-facing draft fallbacks. The catalog defines required action fields and category restrictions. The two enabled sensitive actions require human approval before execution; the remaining catalog entries are visible but are not executable in this demo.
+
+## Known limitations
+
+- Tool execution records a simulated mock-world result; it does not connect to a commerce provider.
+- This demo is not production certified. Before production, add robust role-based access control, managed secrets, provider retries and rate limits, retention controls, and monitoring.
+- Evaluation output is a deterministic smoke report against the supplied capstone cases, not an independent quality audit.
+
+## Submission
+
+- GitHub repository: [Prudhvi-Nandru/trustdesk](https://github.com/Prudhvi-Nandru/trustdesk)
+- Explainer video: [TrustDesk-Explainer.mp4](frontend/src/media/TrustDesk-Explainer.mp4) (2:42).
+- Demo shot list: [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md).
+
+## Useful commands
+
+```powershell
+docker compose up --build
+docker compose exec backend python -m app.seed
+docker compose exec backend python -m pytest -q
+docker compose exec backend python -m app.evaluation
+docker compose down
+```

@@ -1,0 +1,1 @@
+Run `alembic upgrade head` from `backend/` after setting `DATABASE_URL`. The canonical-pack migration creates a fresh schema or adds the new source, catalog, and evaluation fields to the original schema. Docker runs this migration before the idempotent data bootstrap. Back up persistent databases before applying migrations.
