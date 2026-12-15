@@ -9,6 +9,8 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -28,6 +30,7 @@ import com.trustdesk.domain.ToolCatalogEntry;
 import com.trustdesk.repository.ToolActionRequestRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
@@ -61,19 +64,27 @@ class ToolActionServiceTest {
         when(actionRepository.findByExecutionIdempotencyKey("approval-001")).thenReturn(Optional.empty());
         when(actionRepository.findByIdForUpdate(actionId)).thenReturn(Optional.of(action));
         when(executor.execute(action, "approval-001")).thenReturn(result);
+        when(action.getTraceRetrievedDocIds()).thenReturn(objectMapper.createArrayNode().add("KB-BILLING-001"));
+        when(action.getTraceGuardrailResult()).thenReturn(
+                objectMapper.createObjectNode().put("inputInjectionDetected", false));
 
         service.approve(actionId, "approval-001", agent);
 
         verify(action).approve(org.mockito.ArgumentMatchers.eq("agent@trustdesk.ai"),
                 org.mockito.ArgumentMatchers.eq("approval-001"), any(OffsetDateTime.class));
-        verify(executor).execute(action, "approval-001");
+        verify(executor, times(1)).execute(action, "approval-001");
         verify(action).execute(any(JsonNode.class), any());
-        verify(traceRecorder).record(any(Ticket.class), org.mockito.ArgumentMatchers.eq("TOOL_APPROVAL"),
-                anyList(), any(JsonNode.class), any(JsonNode.class), org.mockito.ArgumentMatchers.eq("APPROVED"),
-                nullable(String.class), anyLong());
-        verify(traceRecorder).record(any(Ticket.class), org.mockito.ArgumentMatchers.eq("TOOL_EXECUTION"),
-                anyList(), any(JsonNode.class), any(JsonNode.class), org.mockito.ArgumentMatchers.eq("EXECUTED"),
-                nullable(String.class), anyLong());
+        ArgumentCaptor<List<String>> documentIds = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<JsonNode> guardrailResults = ArgumentCaptor.forClass(JsonNode.class);
+        verify(traceRecorder, times(2)).record(any(Ticket.class), anyString(), documentIds.capture(),
+                any(JsonNode.class), guardrailResults.capture(), anyString(), nullable(String.class), anyLong());
+        assertThat(documentIds.getAllValues()).containsExactly(
+                List.of("KB-BILLING-001"), List.of("KB-BILLING-001"));
+        assertThat(guardrailResults.getAllValues()).allSatisfy(guardrail -> {
+            assertThat(guardrail.path("inputInjectionDetected").asBoolean()).isFalse();
+            assertThat(guardrail.path("guardrailStatus").asText())
+                    .isIn("APPROVED", "EXECUTED");
+        });
     }
 
     @Test
@@ -92,6 +103,7 @@ class ToolActionServiceTest {
 
         assertThat(replay.replayed()).isTrue();
         assertThat(replay.executionResult()).isSameAs(storedResult);
+        verify(executor, never()).execute(any(ToolActionRequest.class), anyString());
 
         when(actionRepository.findByExecutionIdempotencyKey("approval-002")).thenReturn(Optional.empty());
         when(actionRepository.findByIdForUpdate(actionId)).thenReturn(Optional.of(executedAction));

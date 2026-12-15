@@ -210,7 +210,8 @@ public class AiSupportOperationsService {
                     safeOutput.safeReply(), citations, confidence, safeOutput.escalate(),
                     OffsetDateTime.now()));
 
-            List<ToolActionRequest> actions = createPendingActions(ticket, qualifiedActions);
+            List<ToolActionRequest> actions = createPendingActions(ticket, qualifiedActions,
+                    documentIds(retrievedDocuments), guardedInput.context().toJson(objectMapper));
             ArrayNode traceActions = objectMapper.createArrayNode();
             actions.forEach(action -> traceActions.add(action.getTool().getToolName()));
             AiTrace trace = traceRecorder.record(ticket, "DRAFT", documentIds(retrievedDocuments),
@@ -283,7 +284,9 @@ public class AiSupportOperationsService {
                 java.math.RoundingMode.HALF_UP);
     }
 
-    private List<ToolActionRequest> createPendingActions(Ticket ticket, List<String> actions) {
+    private List<ToolActionRequest> createPendingActions(Ticket ticket, List<String> actions,
+                                                         List<String> retrievedDocIds,
+                                                         JsonNode guardrailResult) {
         List<ToolActionRequest> requests = new ArrayList<>();
         for (String actionName : actions) {
             String idempotencyKey = "ai:" + ticket.getTicketId() + ":" + actionName;
@@ -311,7 +314,8 @@ public class AiSupportOperationsService {
             }
             requests.add(toolActionRequestRepository.saveAndFlush(new ToolActionRequest(
                     ticket, tool, payload, "PENDING_APPROVAL", idempotencyKey,
-                    "AI", OffsetDateTime.now())));
+                    "AI", OffsetDateTime.now(), objectMapper.valueToTree(retrievedDocIds),
+                    guardrailResult.deepCopy())));
         }
         return List.copyOf(requests);
     }

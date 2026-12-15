@@ -4,6 +4,7 @@ import java.time.OffsetDateTime;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
@@ -58,6 +59,14 @@ public class ToolActionRequest {
     @Column(name = "execution_result", columnDefinition = "jsonb")
     private JsonNode executionResult;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "trace_retrieved_doc_ids", nullable = false, columnDefinition = "jsonb")
+    private JsonNode traceRetrievedDocIds = JsonNodeFactory.instance.arrayNode();
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "trace_guardrail_result", nullable = false, columnDefinition = "jsonb")
+    private JsonNode traceGuardrailResult = JsonNodeFactory.instance.objectNode();
+
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt;
 
@@ -69,6 +78,13 @@ public class ToolActionRequest {
 
     public ToolActionRequest(Ticket ticket, ToolCatalogEntry tool, JsonNode payload, String status,
                              String idempotencyKey, String recommendedBy, OffsetDateTime createdAt) {
+        this(ticket, tool, payload, status, idempotencyKey, recommendedBy, createdAt,
+                JsonNodeFactory.instance.arrayNode(), JsonNodeFactory.instance.objectNode());
+    }
+
+    public ToolActionRequest(Ticket ticket, ToolCatalogEntry tool, JsonNode payload, String status,
+                             String idempotencyKey, String recommendedBy, OffsetDateTime createdAt,
+                             JsonNode traceRetrievedDocIds, JsonNode traceGuardrailResult) {
         this.ticket = ticket;
         this.tool = tool;
         this.payload = payload;
@@ -77,6 +93,10 @@ public class ToolActionRequest {
         this.recommendedBy = recommendedBy;
         this.createdAt = createdAt;
         this.updatedAt = createdAt;
+        this.traceRetrievedDocIds = traceRetrievedDocIds == null
+                ? JsonNodeFactory.instance.arrayNode() : traceRetrievedDocIds;
+        this.traceGuardrailResult = traceGuardrailResult == null
+                ? JsonNodeFactory.instance.objectNode() : traceGuardrailResult;
     }
 
     public UUID getId() {
@@ -121,6 +141,14 @@ public class ToolActionRequest {
 
     public JsonNode getExecutionResult() {
         return executionResult;
+    }
+
+    public JsonNode getTraceRetrievedDocIds() {
+        return traceRetrievedDocIds;
+    }
+
+    public JsonNode getTraceGuardrailResult() {
+        return traceGuardrailResult;
     }
 
     public OffsetDateTime getCreatedAt() {

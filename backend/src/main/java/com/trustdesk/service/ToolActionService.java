@@ -179,13 +179,22 @@ public class ToolActionService {
         if (executionResult != null) {
             actionEvent.set("executionResult", executionResult.deepCopy());
         }
-        ObjectNode guardrail = objectMapper.createObjectNode();
+        ObjectNode guardrail = action.getTraceGuardrailResult() != null
+                && action.getTraceGuardrailResult().isObject()
+                ? ((ObjectNode) action.getTraceGuardrailResult()).deepCopy()
+                : objectMapper.createObjectNode();
         guardrail.put("actor", actor);
+        guardrail.put("guardrailStatus", status);
         if (idempotencyKey != null) {
             guardrail.put("idempotencyKey", idempotencyKey);
         }
         guardrail.put("note", note);
-        return traceRecorder.record(action.getTicket(), runType, List.of(), actions,
+        List<String> retrievedDocIds = new java.util.ArrayList<>();
+        JsonNode sourceDocumentIds = action.getTraceRetrievedDocIds();
+        if (sourceDocumentIds != null && sourceDocumentIds.isArray()) {
+            sourceDocumentIds.forEach(documentId -> retrievedDocIds.add(documentId.asText()));
+        }
+        return traceRecorder.record(action.getTicket(), runType, retrievedDocIds, actions,
                 guardrail, status, null, 0);
     }
 
