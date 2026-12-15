@@ -24,7 +24,8 @@ public class KnowledgeRetrievalService {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(KnowledgeRetrievalService.class);
     private static final int RRF_CONSTANT = 60;
-    private static final int MAX_TOP_K = 50;
+    public static final int DEFAULT_TOP_K = 3;
+    private static final int MAX_TOP_K = 4;
     private static final Pattern NON_WORD = Pattern.compile("[^\\p{L}\\p{N}]+");
 
     private final LlmProvider llmProvider;
@@ -88,8 +89,8 @@ public class KnowledgeRetrievalService {
         List<KbDocumentSearchRow> vectorResults = kbDocumentRepository.searchVector(
                 toPgVectorLiteral(queryEmbedding), candidateLimit);
         Map<String, RankedDocument> combined = new LinkedHashMap<>();
-        addRrfRanks(combined, fullTextResults);
-        addRrfRanks(combined, vectorResults);
+        addRrfRanks(combined, relevantRows(fullTextResults));
+        addRrfRanks(combined, relevantRows(vectorResults));
         return combined.values().stream()
                 .sorted(Comparator.comparingDouble(RankedDocument::score).reversed()
                         .thenComparing(result -> result.document().getDocId()))
@@ -133,6 +134,10 @@ public class KnowledgeRetrievalService {
                 combined.put(row.getDocId(), new RankedDocument(existing.document(), existing.score() + rrfScore));
             }
         }
+    }
+
+    private List<KbDocumentSearchRow> relevantRows(List<KbDocumentSearchRow> rows) {
+        return rows.stream().filter(row -> row.getScore() > 0).toList();
     }
 
     private KbSearchResult toSearchResult(KbDocumentSearchRow document, double score) {

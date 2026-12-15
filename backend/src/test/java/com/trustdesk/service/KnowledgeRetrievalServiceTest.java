@@ -1,12 +1,14 @@
 package com.trustdesk.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
 
 import com.trustdesk.ai.LlmProvider;
+import com.trustdesk.api.ApiException;
 import com.trustdesk.api.dto.KbSearchResult;
 import com.trustdesk.domain.KbDocument;
 import com.trustdesk.repository.KbDocumentRepository;
@@ -54,6 +56,29 @@ class KnowledgeRetrievalServiceTest {
         assertThat(results.get(0).score()).isEqualTo(results.get(1).score());
         assertThat(results).extracting(KbSearchResult::docId)
                 .containsExactlyInAnyOrder("KB-REFUND-001", "KB-BILLING-001");
+    }
+
+    @Test
+    void excludesZeroRelevanceVectorCandidates() {
+        KbDocumentSearchRow relevant = row("KB-BILLING-001", "Billing Policy", 0.8);
+        KbDocumentSearchRow unrelated = row("KB-ADVERSARIAL-001", "Unrelated Vendor Note", 0.0);
+        when(llmProvider.embed("duplicate charge")).thenReturn(new float[1536]);
+        when(repository.searchFullText("duplicate charge", 30)).thenReturn(List.of(relevant));
+        when(repository.searchVector(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.eq(30)))
+                .thenReturn(List.of(relevant, unrelated));
+
+        List<KbSearchResult> results = service.search("duplicate charge", 3);
+
+        assertThat(results).extracting(KbSearchResult::docId)
+                .containsExactly("KB-BILLING-001")
+                .doesNotContain("KB-ADVERSARIAL-001");
+    }
+
+    @Test
+    void rejectsTopKAboveFour() {
+        assertThatThrownBy(() -> service.search("policy", 5))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("between 1 and 4");
     }
 
     private KbDocument document(String id, String title) {

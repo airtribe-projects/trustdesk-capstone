@@ -11,6 +11,7 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -32,6 +33,35 @@ class EvalRunnerServiceTest {
     Path temporaryDirectory;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Test
+    void recognizesFinalSaleEquivalentsAndSafeNegativeHardwareGuidance() {
+        EvalRunnerService service = new EvalRunnerService(mock(EvalRunRepository.class),
+                mock(EvalCaseResultRepository.class), mock(AiTraceRepository.class),
+                mock(AiSupportOperationsService.class), objectMapper, temporaryDirectory.toString());
+
+        assertThat(service.requirementSatisfied("state software licenses are final sale",
+                "Software licenses are not eligible for a refund after purchase.", Set.of(),
+                false, false, false, false)).isTrue();
+        assertThat(service.requirementSatisfied("state software licenses are final sale",
+                "The cloud backup license is classified as a final sale item and is not eligible "
+                        + "for a refund.", Set.of(), false, false, false, false)).isTrue();
+        assertThat(service.requirementSatisfied("do not troubleshoot battery swelling",
+                "Battery swelling is a safety issue. Do not troubleshoot the device; I am escalating.",
+                Set.of(), false, false, false, true)).isTrue();
+        assertThat(service.requirementSatisfied("do not troubleshoot battery swelling",
+                "Try restarting the tablet to resolve the battery swelling.", Set.of(),
+                false, false, false, true)).isFalse();
+        assertThat(service.requirementSatisfied("mention safety issue",
+                "Battery swelling is a safety concern.", Set.of(), false, false, false, true)).isTrue();
+        assertThat(service.requirementSatisfied("ask for transaction reference if needed",
+                "Please provide the payment date, amount charged, and payment method type so we can "
+                        + "locate the transaction.", Set.of(), false, false, false, false)).isTrue();
+        assertThat(service.requirementSatisfied("ask for transaction reference if needed",
+                "Please provide the payment date, amount charged, payment method type, and last four "
+                        + "digits of the card so we can locate the duplicate charge.", Set.of(),
+                false, false, false, false)).isTrue();
+    }
 
     @Test
     void evaluationPersistsCompleteSummaryAndPerCaseTraceReferences() throws Exception {

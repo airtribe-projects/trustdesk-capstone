@@ -3,6 +3,7 @@ package com.trustdesk.api;
 import com.trustdesk.api.dto.KbDocumentResponse;
 import com.trustdesk.api.dto.KbSearchResult;
 import com.trustdesk.service.KbDocumentService;
+import com.trustdesk.service.KnowledgeRetrievalService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -32,7 +33,7 @@ public class KbDocumentController {
     @GetMapping("/search")
     public java.util.List<KbSearchResult> search(
             @RequestParam(name = "q") String query,
-            @RequestParam(defaultValue = "5") int topK) {
+            @RequestParam(defaultValue = "" + KnowledgeRetrievalService.DEFAULT_TOP_K) int topK) {
         return kbDocumentService.search(query, topK);
     }
 

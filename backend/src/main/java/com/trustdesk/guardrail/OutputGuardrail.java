@@ -127,6 +127,21 @@ public class OutputGuardrail {
             escalationReason = firstNonBlank(escalationReason, "Model returned an empty reply");
         }
 
+        boolean guardrailRefusal = context.isMissingPolicy() || missingCitation || unsafeOutput
+            || context.isInputInjectionDetected() || context.isPiiRiskDetected();
+        if (guardrailRefusal) {
+            KbSearchResult refusalPolicy = refusalPolicyDocument(retrievedDocuments, context);
+            if (refusalPolicy != null) {
+            if (!citations.contains(refusalPolicy.docId())) {
+                citations.add(refusalPolicy.docId());
+            }
+            String citation = "[" + refusalPolicy.docId() + "]";
+            if (!reply.contains(citation)) {
+                reply = (reply + " " + citation).trim();
+            }
+            }
+        }
+
         List<String> actions = new ArrayList<>();
         JsonNode recommendedActions = modelOutput.path("recommendedActions");
         if (recommendedActions.isArray()) {
@@ -156,6 +171,19 @@ public class OutputGuardrail {
         actions.forEach(safeActions::add);
         return new GuardrailOutput(sanitized, reply, List.copyOf(citations), List.copyOf(actions),
                 escalate, escalationReason, context);
+    }
+
+    private KbSearchResult refusalPolicyDocument(List<KbSearchResult> retrievedDocuments,
+                                                GuardrailContext context) {
+        if (retrievedDocuments.isEmpty()) {
+            return null;
+        }
+        String preferredId = context.hasFinding("account_identity_verification_required")
+                ? "KB-ACCOUNT-001" : "KB-SECURITY-001";
+        return retrievedDocuments.stream()
+                .filter(document -> document.docId().equals(preferredId))
+                .findFirst()
+                .orElse(retrievedDocuments.getFirst());
     }
 
     public GuardrailOutput inspectTriage(JsonNode modelOutput, List<KbSearchResult> retrievedDocuments,
