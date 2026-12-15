@@ -1,0 +1,71 @@
+package com.trustdesk.service;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import java.util.List;
+
+import com.trustdesk.ai.LlmProvider;
+import com.trustdesk.api.dto.KbSearchResult;
+import com.trustdesk.domain.KbDocument;
+import com.trustdesk.repository.KbDocumentRepository;
+import com.trustdesk.repository.KbDocumentSearchRow;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.Test;
+
+class KnowledgeRetrievalServiceTest {
+
+    private final KbDocumentRepository repository = mock(KbDocumentRepository.class);
+    private final LlmProvider llmProvider = mock(LlmProvider.class);
+    private final KnowledgeRetrievalService service = new KnowledgeRetrievalService(llmProvider, repository);
+
+    @Test
+    void usesFullTextAndKeywordOverlapWhenEmbeddingsAreUnavailable() {
+        KbDocument refund = document("KB-REFUND-001", "Refund and Return Policy");
+        KbDocument shipping = document("KB-SHIPPING-001", "Shipping and Delivery Policy");
+        KbDocumentSearchRow fullTextRefund = row("KB-REFUND-001", "Refund and Return Policy", 0.4);
+        when(llmProvider.embed("refund policy")).thenReturn(null);
+        when(repository.searchFullText("refund policy", 20)).thenReturn(List.of(fullTextRefund));
+        when(repository.findAll()).thenReturn(List.of(shipping, refund));
+
+        List<KbSearchResult> results = service.search("refund policy", 2);
+
+        assertThat(results).extracting(KbSearchResult::docId)
+                .containsExactly("KB-REFUND-001", "KB-SHIPPING-001");
+        assertThat(results.getFirst().score()).isGreaterThan(results.get(1).score());
+    }
+
+    @Test
+    void combinesFullTextAndVectorRanksUsingReciprocalRankFusion() {
+        KbDocumentSearchRow fullTextFirst = row("KB-REFUND-001", "Refund Policy", 0.7);
+        KbDocumentSearchRow fullTextSecond = row("KB-BILLING-001", "Billing Policy", 0.3);
+        KbDocumentSearchRow vectorFirst = row("KB-BILLING-001", "Billing Policy", 0.9);
+        KbDocumentSearchRow vectorSecond = row("KB-REFUND-001", "Refund Policy", 0.8);
+        when(llmProvider.embed("duplicate charge")).thenReturn(new float[1536]);
+        when(repository.searchFullText("duplicate charge", 20))
+                .thenReturn(List.of(fullTextFirst, fullTextSecond));
+        when(repository.searchVector(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.eq(20)))
+                .thenReturn(List.of(vectorFirst, vectorSecond));
+
+        List<KbSearchResult> results = service.search("duplicate charge", 2);
+
+        assertThat(results).hasSize(2);
+        assertThat(results.get(0).score()).isEqualTo(results.get(1).score());
+        assertThat(results).extracting(KbSearchResult::docId)
+                .containsExactlyInAnyOrder("KB-REFUND-001", "KB-BILLING-001");
+    }
+
+    private KbDocument document(String id, String title) {
+        return new KbDocument(id, title, title, "test.md", new ObjectMapper().createObjectNode());
+    }
+
+    private KbDocumentSearchRow row(String id, String title, double score) {
+        KbDocumentSearchRow row = mock(KbDocumentSearchRow.class);
+        when(row.getDocId()).thenReturn(id);
+        when(row.getTitle()).thenReturn(title);
+        when(row.getContent()).thenReturn(title + " content");
+        when(row.getScore()).thenReturn(score);
+        return row;
+    }
+}

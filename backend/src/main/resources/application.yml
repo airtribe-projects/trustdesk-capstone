@@ -1,0 +1,82 @@
+spring:
+  application:
+    name: trustdesk-backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/trustdesk}
+    username: ${DB_USER:trustdesk}
+    password: ${DB_PASSWORD}
+    hikari:
+      pool-name: TrustDeskHikariPool
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:10}
+      minimum-idle: ${DB_POOL_MIN_IDLE:2}
+      connection-timeout: 30000
+      validation-timeout: 5000
+      idle-timeout: 600000
+      max-lifetime: 1800000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  data:
+    web:
+      pageable:
+        max-page-size: 100
+  threads:
+    virtual:
+      enabled: false
+
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+
+logging:
+  structured:
+    format:
+      console: logstash
+  level:
+    root: INFO
+    org.hibernate.SQL: WARN
+
+trustdesk:
+  security:
+    jwt-secret: ${JWT_SECRET:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=}
+    demo-token: ${DEMO_AUTH_TOKEN:trustdesk-demo-token}
+    cors-allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:4200}
+app:
+  ai:
+    provider: ${APP_AI_PROVIDER:${AI_PROVIDER:openrouter}}
+    openrouter:
+      api-key: ${OPENROUTER_API_KEY:}
+      base-url: ${OPENROUTER_BASE_URL:https://openrouter.ai/api/v1}
+      chat-model: ${OPENROUTER_CHAT_MODEL:openai/gpt-4o-mini}
+      embedding-model: ${OPENROUTER_EMBEDDING_MODEL:openai/text-embedding-3-small}
+      connect-timeout: ${OPENROUTER_CONNECT_TIMEOUT:3s}
+      read-timeout: ${OPENROUTER_READ_TIMEOUT:30s}
+      max-attempts: ${OPENROUTER_MAX_ATTEMPTS:3}
+      initial-backoff: ${OPENROUTER_INITIAL_BACKOFF:250ms}
+  seed:
+    enabled: ${APP_SEED_ENABLED:true}
+  data:
+    dir: ${APP_DATA_DIR:../data}
