@@ -1,4 +1,4 @@
 export const environment = {
   production: true,
-  apiBaseUrl: 'https://your-trustdesk-backend.onrender.com/api/v1'
+  apiBaseUrl: 'https://trustdesk-backend-erkl.onrender.com/api/v1'
 };
