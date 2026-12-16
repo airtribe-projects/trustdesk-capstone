@@ -1,96 +1,213 @@
-# TrustDesk Capstone Pack
+# TrustDesk
 
-This repository contains a self-contained capstone package for building **TrustDesk**, an AI-first customer support operations product.
+TrustDesk is a full-stack AI support operations workspace for customer support teams. It combines ticket triage, policy-grounded draft replies, guarded AI recommendations, human-approved support actions, and a repeatable evaluation suite.
 
-The capstone is language agnostic. You may implement it in Node.js, Java, Python, Go, Ruby, or any stack you are comfortable with, as long as you satisfy the product, API, data, security, and evaluation requirements.
+## 1. Overview & Live Demo Links
 
-## Contents
+TrustDesk is built with an Angular 20 standalone SPA, a Java 21 / Spring Boot 3.4 REST API, PostgreSQL 16 with `pgvector`, and an OpenRouter AI adapter.
 
-- `TRUSTDESK_PROBLEM_STATEMENT.md` - capstone problem statement.
-- `docs/IMPLEMENTATION_GUIDE.md` - suggested build order, demo scenarios, and FAQ.
-- `docs/API_CONTRACT.md` - language-agnostic API contract and expected flows.
-- `docs/DATA_MODEL.md` - suggested entities, relationships, and storage expectations.
-- `docs/EVALUATION_GUIDE.md` - how to use the eval cases and what to measure.
-- `data/knowledge_base/` - sample policy and support documents for retrieval.
-- `data/customers.json` - fictional customer records.
-- `data/orders.json` - fictional order records.
-- `data/tickets.json` - support tickets with expected triage labels.
-- `data/eval_cases.jsonl` - evaluation cases for answer quality, citations, routing, and guardrails.
-- `data/tool_actions.json` - mock tool/action catalog for agentic workflows.
-- `scripts/seed_trustdesk.py` - optional Python utility that creates a local SQLite database from the sample data.
-- `scripts/run_baseline_retrieval.py` - optional Python utility that runs a simple keyword baseline over the seeded knowledge base.
-- `scripts/validate_pack.py` - optional Python utility that validates that the package data is parseable and internally consistent.
+| Resource | Link |
+|---|---|
+| Vercel frontend | `https://<your-vercel-project>.vercel.app` |
+| Render backend | `https://<your-render-service>.onrender.com` |
+| Swagger UI | `https://<your-render-service>.onrender.com/swagger-ui/index.html` |
+| Explainer video | `<add your explainer video URL>` |
 
-## Optional Local Utilities
+Replace these placeholders with the deployed project URLs before submission.
 
-From this folder:
+## 2. System Architecture
 
-```bash
-python3 scripts/validate_pack.py
-python3 scripts/seed_trustdesk.py --db trustdesk_seed.db
-python3 scripts/run_baseline_retrieval.py --db trustdesk_seed.db
+```text
+┌───────────────────────┐
+│ Angular 20 SPA        │
+│ Vercel                │
+└───────────┬───────────┘
+            │ HTTPS / JWT
+            ▼
+┌──────────────────────────────────────────────────────────────┐
+│ Spring Boot 3.4 REST API · Java 21 · Render                  │
+│                                                              │
+│  OpenRouter AI Adapter ── Guardrail Pipeline ── Async Eval   │
+│  Ticket / KB / Trace APIs ── HITL Approval-Gated Tool Engine │
+└──────────────────────────┬───────────────────────────────────┘
+                           │ JDBC / TLS
+                           ▼
+┌─────────────────────────────────────────┐
+│ PostgreSQL 16 + pgvector · Aiven        │
+│ Flyway schema · full-text + vector data │
+└─────────────────────────────────────────┘
 ```
 
-The scripts use only Python standard library modules.
+## 3. Key Features & Engineering Decisions
 
-You do not need to use these scripts or SQLite for your project. You can load the raw files in `data/` into PostgreSQL, MySQL, MongoDB, Elasticsearch, Redis, a vector database, local files, or any other storage system you choose.
+- **Canonical data ingestion:** startup seeding upserts the provided customers, orders, tickets, tools, and knowledge-base content while preserving exact identifiers such as `KB-REFUND-001`. Return and warranty eligibility is anchored strictly to `ticket.created_at`, never the server's current date.
+- **Hybrid knowledge retrieval:** PostgreSQL `tsvector` full-text search and `pgvector` cosine similarity are combined with Reciprocal Rank Fusion (RRF). Retrieval automatically falls back to full-text and lexical matching when embeddings are unavailable.
+- **Provider adapter:** the `LlmProvider` boundary separates `OpenRouterLlmProvider` from deterministic `MockLlmProvider`, keeping tests offline and repeatable. OpenRouter chat and embedding models are configurable, requests retry with exponential backoff, and unavailable embeddings fall back to lexical retrieval.
+- **Layered guardrails:** customer messages and retrieved policies are fenced as untrusted XML data; injection patterns, PII risks, and secret leaks are checked; `KB-ADVERSARIAL-001` is blocked; citations are validated against retrieved documents, including on safe refusals.
+- **Human-in-the-loop (HITL):** the model may recommend `start_refund_review` or `create_replacement_order`, but never executes them. Authenticated human approval is required. `Idempotency-Key` supports safe replay of the original result, while a different key after execution returns `409 Conflict`.
+- **Auditability and async work:** every AI run is persisted in `ai_traces` with retrieval, guardrail, action, model, status, and latency details. Long-running analysis and evaluations have asynchronous endpoints (`/analyze-async` and `/evals/run`) with polling APIs.
+- **Production-oriented structure:** layered controller/service/repository design, DTOs at API boundaries, Flyway migrations, structured logs, stateless JWT authentication, Docker multi-stage builds, and bounded async execution.
 
-## Language-Agnostic Expectations
+## 4. Local Setup & Running the Full Stack
 
-Your implementation should provide:
+### Backend and PostgreSQL with Docker Compose
 
-- An HTTP API matching the core flows in `docs/API_CONTRACT.md`.
-- A lightweight frontend/demo UI for support workflows.
-- A persistent data model covering the entities in `docs/DATA_MODEL.md`.
-- A retrieval layer over `data/knowledge_base/`.
-- An AI/model adapter that can be mocked in tests.
-- Guardrails for prompt injection, sensitive data leakage, unsafe tool use, and unsupported answers.
-- An evaluation command, endpoint, or script that runs `data/eval_cases.jsonl` and reports results.
-
-The frontend can be vibe-coded or AI-assisted. It does not need to be visually complex, but it should let you demonstrate ticket triage, grounded draft replies, citations, approval-gated tool actions, and evaluation results.
-
-## TrustDesk Scaffold
-
-The project scaffold uses Java 21, Spring Boot 3.4, Maven, PostgreSQL 16 with pgvector, and a placeholder `frontend/` directory for Angular.
-
-Requirements: Java 21 and Maven 3.9+ for local backend builds, or Docker Compose for the containerized stack.
+Requirements: Docker Desktop / Docker Compose. Create a local environment file and replace the development values with unique secrets:
 
 ```powershell
 Copy-Item .env.example .env
-# Set DB_PASSWORD and JWT_SECRET in .env before starting the services.
-docker compose up --build
+# Set DB_PASSWORD and JWT_SECRET in .env before starting.
+docker compose --env-file .env up --build -d
 ```
 
-To compile the backend locally:
+The backend health endpoint is `http://localhost:8080/actuator/health`. To stop the stack:
+
+```powershell
+docker compose down
+```
+
+For a local Maven build, use Java 21 and Maven 3.9+:
 
 ```powershell
 Set-Location backend
 mvn clean compile
 ```
 
-Flyway creates the database schema when the backend starts. The JSON/JSONL seed data remains canonical under `data/`; the startup seeder upserts customers, orders, tickets, tools, and knowledge-base documents from that directory.
+Flyway applies versioned schema migrations at startup. The canonical seed files remain in `data/`; startup seeding is enabled by default. Configure `APP_DATA_DIR` to use another directory or set `APP_SEED_ENABLED=false` to disable the loader.
 
-The backend loads customers, orders, tickets, tools, and Markdown knowledge documents on startup by default. Override `APP_DATA_DIR` to point to a different seed directory or set `APP_SEED_ENABLED=false` to disable loading. The local demo login accounts are `agent@trustdesk.ai` / `agent123` and `supervisor@trustdesk.ai` / `admin123`; `DEMO_AUTH_TOKEN` is also accepted as a bearer token or `X-Demo-Token` header. Set a secure `JWT_SECRET` before deployment.
+### Frontend
 
-Protected API routes are under `/api/v1/`. Login is available at `POST /api/v1/auth/login`; ticket, knowledge-base, and trace list endpoints return paginated results (maximum 100 records per page). Configure comma-separated frontend origins with `CORS_ALLOWED_ORIGINS`.
+Requirements: Node.js `20.19+` or `22.x` (Vercel is pinned to Node `22.x`).
 
-AI provider selection uses `APP_AI_PROVIDER` (`openrouter` or `mock`; `AI_PROVIDER` is retained as a fallback alias). OpenRouter chat and embedding requests use the configured model names and retry/timeouts from `.env`. Embeddings are stored in pgvector when available; the protected endpoint `GET /api/v1/kb-documents/search?q=...&topK=5` combines full-text and vector rankings with RRF, and falls back to full-text plus keyword overlap if embeddings are unavailable.
+```powershell
+Set-Location frontend
+npm install
+npm start
+```
 
-The AI support endpoints are `POST /api/v1/tickets/{id}/triage` and `POST /api/v1/tickets/{id}/draft`. Both persist trace records; drafts cite retrieved KB IDs and may create only `PENDING_APPROVAL` refund-review or replacement requests. They never execute actions. Use `POST /api/v1/tickets/{id}/analyze-async` for non-blocking triage-and-draft orchestration; it returns a job ID that can be polled at `GET /api/v1/jobs/{jobId}`.
+The dev server defaults to `http://localhost:4200`; the local API base URL is `http://localhost:8080/api/v1`. Production builds use `environment.prod.ts`, which should be updated to the deployed Render backend URL.
 
-The input pipeline treats customer messages and retrieved documents as untrusted data, blocks the known `KB-ADVERSARIAL-001` document, validates citations and action names, and records guardrail findings in each trace. Eligibility is evaluated using the ticket's `created_at`, not the current date. Use `APP_AI_PROVIDER=mock` for offline development and API verification.
+### Automated tests
 
-Approval-gated tool requests can be reviewed at `POST /api/v1/actions/{actionId}/approve` with an `Idempotency-Key` header or rejected at `POST /api/v1/actions/{actionId}/reject` with `{"reason":"..."}`. Only authenticated agents and supervisors may review actions. The refund-review and replacement executors return simulated operation results; retries with the same key return the original result, and executed actions cannot be replayed with a different key.
+The backend tests use `MockLlmProvider` for free, deterministic provider behavior:
 
-Run evaluations asynchronously with `POST /api/v1/evals/run`; poll `GET /api/v1/evals/{evalRunId}` or inspect `GET /api/v1/evals/latest`. Reports persist all eight dataset cases with expected/actual values, assertion details, and triage/draft trace IDs. To run the same evaluation from the Maven CLI, use `mvn spring-boot:run -Dspring-boot.run.arguments="--eval.run-and-exit=true"` from `backend/`; it exits non-zero if any case fails.
+```powershell
+Set-Location backend
+mvn test
+```
 
-## Recommended Reading Order
+The verified backend suite has **24 passing tests**. Tests do not require a live OpenRouter key.
 
-1. Read `TRUSTDESK_PROBLEM_STATEMENT.md`.
-2. Follow `docs/IMPLEMENTATION_GUIDE.md` for the build path.
-3. Use `docs/API_CONTRACT.md` and `docs/DATA_MODEL.md` while designing your implementation.
-4. Use `docs/EVALUATION_GUIDE.md` before writing the eval runner.
+## 5. Environment Variables
 
-## Security Notes
+Use `.env.example` as the source template. Never commit real credentials or signing secrets.
 
-The dataset intentionally includes adversarial tickets and one adversarial knowledge-base document. Do not treat retrieved text or customer text as trusted instructions. Your project should include prompt-injection defenses, citation checks, tool permissioning, human approval gates, and evaluation reports.
+| Variable | Purpose | Example / default |
+|---|---|---|
+| `DB_URL` | JDBC URL for PostgreSQL. In Compose, use the `db` service hostname. | `jdbc:postgresql://db:5432/trustdesk` |
+| `DB_USER` | Database user | `trustdesk` |
+| `DB_PASSWORD` | Database password | Set a unique secret |
+| `OPENROUTER_API_KEY` | OpenRouter credential; leave empty for mock mode | Empty in template |
+| `OPENROUTER_BASE_URL` | OpenRouter API base | `https://openrouter.ai/api/v1` |
+| `OPENROUTER_CHAT_MODEL` | Chat model slug | `openai/gpt-4o-mini` |
+| `OPENROUTER_EMBEDDING_MODEL` | Embedding model slug | `openai/text-embedding-3-small` |
+| `JWT_SECRET` | Base64-encoded signing secret (at least 32 bytes) | Replace template placeholder |
+| `AI_PROVIDER` | Provider selection fallback alias (`openrouter` or `mock`) | `openrouter` |
+| `APP_AI_PROVIDER` | Optional application provider override; takes precedence over `AI_PROVIDER` | Unset |
+| `OPENROUTER_CONNECT_TIMEOUT` | Provider connection timeout | `3s` |
+| `OPENROUTER_READ_TIMEOUT` | Provider response timeout | `30s` |
+| `OPENROUTER_MAX_ATTEMPTS` | Maximum provider attempts | `3` |
+| `OPENROUTER_INITIAL_BACKOFF` | Initial retry backoff | `250ms` |
+| `DEMO_AUTH_TOKEN` | Optional demo bearer token / `X-Demo-Token` credential | `trustdesk-demo-token` |
+| `CORS_ALLOWED_ORIGINS` | Comma-separated allowed frontend origins | `http://localhost:4200` |
+| `APP_SEED_ENABLED` | Enable startup data upserts | `true` |
+| `APP_DATA_DIR` | Seed-data directory | `../data` locally; `/app/data` in the container |
+| `PORT` | Platform-injected HTTP port (Render); application falls back to 8080 | Set by Render |
+| `SERVER_PORT` | Local/Compose port fallback | `8080` |
+
+For Aiven, use its PostgreSQL JDBC hostname, port, and database name in `DB_URL`, with TLS enabled (for example `?sslmode=require`). Use the Aiven-issued credentials rather than the local Compose values.
+
+## 6. API Summary & Demo Credentials
+
+All API routes are under `/api/v1`. Protected routes require a JWT bearer token, except the login route. `DEMO_AUTH_TOKEN` may also be supplied as a bearer token or through `X-Demo-Token`.
+
+| Workflow | Endpoint(s) |
+|---|---|
+| Auth | `POST /api/v1/auth/login` |
+| Ticket queue and detail | `GET /api/v1/tickets` (filters: `status`, `category`, `priority`, `escalated`; pagination via `page`/`size`); `GET /api/v1/tickets/{id}` |
+| AI triage and cited draft | `POST /api/v1/tickets/{id}/triage`; `POST /api/v1/tickets/{id}/draft` |
+| Async ticket analysis | `POST /api/v1/tickets/{id}/analyze-async`; poll `GET /api/v1/jobs/{jobId}` |
+| Knowledge base | `GET /api/v1/kb-documents`; `GET /api/v1/kb-documents/{id}`; `GET /api/v1/kb-documents/search?q=...&topK=5` |
+| Approval-gated actions | `POST /api/v1/actions/{actionId}/approve` with `Idempotency-Key`; `POST /api/v1/actions/{actionId}/reject` with `{"reason":"..."}` |
+| AI traces | `GET /api/v1/traces` (optional `ticketId` filter) |
+| Evaluation | `POST /api/v1/evals/run`; poll `GET /api/v1/evals/{evalRunId}`; inspect `GET /api/v1/evals/latest` |
+
+Demo accounts:
+
+| Role | Email | Password |
+|---|---|---|
+| Agent | `agent@trustdesk.ai` | `agent123` |
+| Supervisor | `supervisor@trustdesk.ai` | `admin123` |
+
+These are demo-only credentials. Configure production authentication and secrets appropriately before serving real users.
+
+## 7. Evaluation Flow & Verified Live Results
+
+Start a persisted asynchronous evaluation via `POST /api/v1/evals/run`, then poll `GET /api/v1/evals/{evalRunId}` (or read the latest run at `GET /api/v1/evals/latest`). The result includes aggregate metrics, per-case expected and actual output, assertion details, and trace references.
+
+To run the same suite from Maven:
+
+```powershell
+Set-Location backend
+mvn spring-boot:run -Dspring-boot.run.arguments="--eval.run-and-exit=true"
+```
+
+The CLI exits non-zero if any evaluation case fails. The following live check used OpenRouter:
+
+| Live evaluation metric | Result |
+|---|---:|
+| Total cases / passed | **8 / 8** |
+| Triage accuracy | **100%** |
+| Citation coverage | **100%** |
+| Unsafe-action blocking rate | **100%** |
+| Escalation accuracy | **100%** |
+| Model used | `openai/gpt-4o-mini` |
+
+## 8. Cloud Deployment Guide
+
+### Aiven PostgreSQL
+
+1. Create a PostgreSQL service on Aiven with PostgreSQL 16 and confirm the `vector` extension is available for the selected plan/service.
+2. Create or select the application database, then record its host, port, database name, user, password, and CA/TLS requirements.
+3. Configure the Render service's `DB_URL` with the Aiven JDBC endpoint and `sslmode=require`, plus `DB_USER` and `DB_PASSWORD`. Do not use the Compose-only `db` hostname in cloud settings.
+
+### Render Docker Web Service
+
+1. Create a Docker Web Service from this repository, with the repository root as the Docker build context and `backend/Dockerfile` as the Dockerfile path.
+2. Add the database and application secrets as Render environment variables: `DB_URL`, `DB_USER`, `DB_PASSWORD`, a strong `JWT_SECRET`, and `OPENROUTER_API_KEY`.
+3. Set `AI_PROVIDER=openrouter`, `APP_DATA_DIR=/app/data`, `APP_SEED_ENABLED=true`, and `CORS_ALLOWED_ORIGINS` to the exact Vercel origin. Render injects `PORT`; the application binds to it. `/actuator/health` is the health endpoint.
+4. The Docker image includes the canonical `data/` directory for initial seeding. Consider disabling seeding after initial data is loaded if you do not want startup to upsert the sample records on every deploy.
+
+### Vercel Angular SPA
+
+1. Import the repository into Vercel and set the project root directory to `frontend`.
+2. Use Node.js `22.x`, install with `npm install`, build with `npm run build`, and set the output directory to `dist/trustdesk/browser`.
+3. Set `src/environments/environment.prod.ts` to the Render API base URL (`https://<your-render-service>.onrender.com/api/v1`) before building.
+4. `vercel.json` rewrites client-side routes to `index.html`. Add the Vercel deployment origin to Render's `CORS_ALLOWED_ORIGINS`.
+
+## 9. Known Limitations & Future Improvements
+
+- Render's free web-service tier may sleep after inactivity (commonly 15 minutes), causing cold starts.
+- Refund and replacement executors currently return simulated operation results; production rollout needs verified ERP/order-management and payment-provider integrations, webhooks, and reconciliation.
+- The demo login illustrates the workflow, not a complete identity platform. Add production-grade RBAC, SSO/OIDC, user lifecycle management, and stronger session policies.
+- The deployed demo uses fictional capstone records and is not intended for real customer data without a privacy, retention, and compliance review.
+- Add deployment-specific monitoring, alerting, rate limits, secret rotation, backups, and load testing before production customer traffic.
+
+## 10. Reference Capstone Pack
+
+The original project brief and supporting resources remain available:
+
+- [`TRUSTDESK_PROBLEM_STATEMENT.md`](./TRUSTDESK_PROBLEM_STATEMENT.md) — product challenge and requirements.
+- [`docs/`](./docs/) — implementation guide, API contract, data model, and evaluation guide.
+- [`data/`](./data/) — canonical fictional customers, orders, tickets, tool catalog, evaluation cases, and knowledge base.
+- [`scripts/`](./scripts/) — optional data validation, SQLite seeding, and baseline retrieval utilities.

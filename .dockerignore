@@ -1,0 +1,9 @@
+.git
+.vscode
+.env
+.env.*
+!.env.example
+**/node_modules
+**/dist
+**/.angular
+backend/target
