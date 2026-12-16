@@ -42,7 +42,7 @@ Replace these placeholders with the deployed project URLs before submission.
 
 - **Canonical data ingestion:** startup seeding upserts the provided customers, orders, tickets, tools, and knowledge-base content while preserving exact identifiers such as `KB-REFUND-001`. Return and warranty eligibility is anchored strictly to `ticket.created_at`, never the server's current date.
 - **Hybrid knowledge retrieval:** PostgreSQL `tsvector` full-text search and `pgvector` cosine similarity are combined with Reciprocal Rank Fusion (RRF). Retrieval automatically falls back to full-text and lexical matching when embeddings are unavailable.
-- **Provider adapter:** the `LlmProvider` boundary separates `OpenRouterLlmProvider` from deterministic `MockLlmProvider`, keeping tests offline and repeatable. OpenRouter chat and embedding models are configurable, requests retry with exponential backoff, and unavailable embeddings fall back to lexical retrieval.
+- **Provider adapter:** the `LlmProvider` boundary separates `OpenRouterLlmProvider` from deterministic `MockLlmProvider`, keeping tests offline and repeatable. OpenRouter chat and embedding models are configurable; chat requests include an ordered, deduplicated model fallback list, requests retry with exponential backoff, and unavailable embeddings fall back to lexical retrieval.
 - **Layered guardrails:** customer messages and retrieved policies are fenced as untrusted XML data; injection patterns, PII risks, and secret leaks are checked; `KB-ADVERSARIAL-001` is blocked; citations are validated against retrieved documents, including on safe refusals.
 - **Human-in-the-loop (HITL):** the model may recommend `start_refund_review` or `create_replacement_order`, but never executes them. Authenticated human approval is required. `Idempotency-Key` supports safe replay of the original result, while a different key after execution returns `409 Conflict`.
 - **Auditability and async work:** every AI run is persisted in `ai_traces` with retrieval, guardrail, action, model, status, and latency details. Long-running analysis and evaluations have asynchronous endpoints (`/analyze-async` and `/evals/run`) with polling APIs.
@@ -109,7 +109,8 @@ Use `.env.example` as the source template. Never commit real credentials or sign
 | `DB_PASSWORD` | Database password | Set a unique secret |
 | `OPENROUTER_API_KEY` | OpenRouter credential; leave empty for mock mode | Empty in template |
 | `OPENROUTER_BASE_URL` | OpenRouter API base | `https://openrouter.ai/api/v1` |
-| `OPENROUTER_CHAT_MODEL` | Chat model slug | `openai/gpt-4o-mini` |
+| `OPENROUTER_CHAT_MODEL` | Primary chat model slug | `openai/gpt-4o-mini` |
+| `OPENROUTER_FALLBACK_MODELS` | Ordered comma-separated fallback models for OpenRouter | `google/gemini-2.0-flash-001,openai/gpt-4.1-nano` |
 | `OPENROUTER_EMBEDDING_MODEL` | Embedding model slug | `openai/text-embedding-3-small` |
 | `JWT_SECRET` | Base64-encoded signing secret (at least 32 bytes) | Replace template placeholder |
 | `AI_PROVIDER` | Provider selection fallback alias (`openrouter` or `mock`) | `openrouter` |
@@ -195,7 +196,28 @@ The CLI exits non-zero if any evaluation case fails. The following live check us
 3. Set `src/environments/environment.prod.ts` to the Render API base URL (`https://<your-render-service>.onrender.com/api/v1`) before building.
 4. `vercel.json` rewrites client-side routes to `index.html`. Add the Vercel deployment origin to Render's `CORS_ALLOWED_ORIGINS`.
 
-## 9. Known Limitations & Future Improvements
+## 9. Scalability & Production Readiness
+
+### Built-In Architectural Readiness
+The application codebase is structured for horizontal scale without requiring core rewrites:
+- **Stateless Authentication:** JWT-based security stores no server-side session state, allowing multiple backend containers to run behind a load balancer.
+- **Non-Blocking AI & Eval Workloads:** Long-running LLM orchestrations (`/analyze-async`) and evaluation suites (`/evals/run`) execute on a bounded `ThreadPoolTaskExecutor`, preventing slow upstream AI calls from starving standard ticket REST endpoints.
+- **Concurrency & Idempotency Safety:** Database-level unique constraints on `idempotency_key` prevent duplicate refunds or replacement orders under retries or concurrent clicks.
+- **Indexed Hybrid Retrieval:** PostgreSQL `pgvector` HNSW indexes and `tsvector` GIN indexes maintain fast retrieval as the knowledge base grows.
+- **LLM Failover:** Configurable OpenRouter model fallback chains mitigate single-model rate limits (`429`) and transient provider outages.
+
+### Free-Tier Demo Constraints vs. Production Scaling Path
+The live demo runs on a $0 portfolio stack (Vercel + Render Free + Aiven Free), which is sized for demos and moderate traffic rather than high-throughput production spikes.
+
+| Layer | Current Free-Tier Setup | Bottleneck Under Heavy Load | Production Upgrade Path |
+| :--- | :--- | :--- | :--- |
+| **Frontend** | Vercel Hobby CDN | Handles high static traffic easily (100 GB/month cap) | Vercel Pro / CloudFront CDN |
+| **Backend** | Render Free (1 instance, 512 MB RAM, sleeps after 15m idle) | Single JVM container; cold starts and CPU/RAM ceiling | 2+ auto-scaled Docker replicas on ECS/Kubernetes/Render Paid behind a load balancer |
+| **Database** | Aiven Free PostgreSQL (1 GB RAM/disk, ~14 usable connections) | Connection saturation and storage cap (`SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=10` set for safety) | Managed PostgreSQL with PgBouncer connection pooling and read replicas |
+| **Async & Caching** | In-memory Spring `@Async` executor | Jobs do not survive container restarts; no shared cache | Persistent broker (Kafka / RabbitMQ) for AI jobs + Redis for KB caching and per-user rate limiting |
+| **AI Gateway** | Student-capped OpenRouter key | Monthly spending cap and upstream RPM limits | Production-tier API keys with higher RPM/TPM quotas and circuit breakers |
+
+## 10. Known Limitations & Future Improvements
 
 - Render's free web-service tier may sleep after inactivity (commonly 15 minutes), causing cold starts.
 - Refund and replacement executors currently return simulated operation results; production rollout needs verified ERP/order-management and payment-provider integrations, webhooks, and reconciliation.
@@ -203,7 +225,7 @@ The CLI exits non-zero if any evaluation case fails. The following live check us
 - The deployed demo uses fictional capstone records and is not intended for real customer data without a privacy, retention, and compliance review.
 - Add deployment-specific monitoring, alerting, rate limits, secret rotation, backups, and load testing before production customer traffic.
 
-## 10. Reference Capstone Pack
+## 11. Reference Capstone Pack
 
 The original project brief and supporting resources remain available:
 

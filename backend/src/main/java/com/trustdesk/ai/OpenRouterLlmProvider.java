@@ -1,7 +1,10 @@
 package com.trustdesk.ai;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Supplier;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -30,6 +33,7 @@ public class OpenRouterLlmProvider implements LlmProvider {
     private final RestClient restClient;
     private final ObjectMapper objectMapper;
     private final String chatModel;
+    private final List<String> fallbackModels;
     private final String embeddingModel;
     private final int maxAttempts;
     private final Duration initialBackoff;
@@ -39,6 +43,8 @@ public class OpenRouterLlmProvider implements LlmProvider {
                                  @Value("${app.ai.openrouter.base-url:https://openrouter.ai/api/v1}") String baseUrl,
                                  @Value("${app.ai.openrouter.api-key:}") String apiKey,
                                  @Value("${app.ai.openrouter.chat-model:openai/gpt-4o-mini}") String chatModel,
+                                 @Value("${app.ai.openrouter.fallback-models:google/gemini-2.0-flash-001,openai/gpt-4.1-nano}")
+                                 List<String> fallbackModels,
                                  @Value("${app.ai.openrouter.embedding-model:openai/text-embedding-3-small}") String embeddingModel,
                                  @Value("${app.ai.openrouter.connect-timeout:3s}") Duration connectTimeout,
                                  @Value("${app.ai.openrouter.read-timeout:30s}") Duration readTimeout,
@@ -46,6 +52,7 @@ public class OpenRouterLlmProvider implements LlmProvider {
                                  @Value("${app.ai.openrouter.initial-backoff:250ms}") Duration initialBackoff) {
         this.objectMapper = objectMapper;
         this.chatModel = chatModel;
+        this.fallbackModels = deduplicateModels(chatModel, fallbackModels);
         this.embeddingModel = embeddingModel;
         this.maxAttempts = Math.max(1, maxAttempts);
         this.initialBackoff = initialBackoff.isNegative() ? Duration.ZERO : initialBackoff;
@@ -71,13 +78,14 @@ public class OpenRouterLlmProvider implements LlmProvider {
         JsonNode response = executeWithRetry(() -> restClient.post()
                 .uri("/chat/completions")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(java.util.Map.of(
+                .body(Map.of(
                         "model", chatModel,
+                        "models", fallbackModels,
                         "temperature", temperature,
-                        "response_format", java.util.Map.of("type", "json_object"),
+                        "response_format", Map.of("type", "json_object"),
                         "messages", List.of(
-                                java.util.Map.of("role", "system", "content", systemPrompt),
-                                java.util.Map.of("role", "user", "content", userPrompt))))
+                                Map.of("role", "system", "content", systemPrompt),
+                                Map.of("role", "user", "content", userPrompt))))
                 .retrieve()
                 .body(JsonNode.class));
 
@@ -93,8 +101,23 @@ public class OpenRouterLlmProvider implements LlmProvider {
         } catch (JsonProcessingException exception) {
             throw new OpenRouterProviderException("OpenRouter completion was not valid JSON.", exception);
         }
-        String model = response.path("model").asText(chatModel);
+        String responseModel = response.path("model").asText();
+        String model = responseModel.isBlank() ? chatModel : responseModel;
         return new LlmResponse(content.asText(), model);
+    }
+
+    private List<String> deduplicateModels(String primaryModel, List<String> configuredFallbacks) {
+        LinkedHashSet<String> models = new LinkedHashSet<>();
+        if (primaryModel != null && !primaryModel.isBlank()) {
+            models.add(primaryModel.trim());
+        }
+        if (configuredFallbacks != null) {
+            configuredFallbacks.stream()
+                    .filter(model -> model != null && !model.isBlank())
+                    .map(String::trim)
+                    .forEach(models::add);
+        }
+        return new ArrayList<>(models);
     }
 
     @Override
