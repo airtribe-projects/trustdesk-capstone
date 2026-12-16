@@ -15,5 +15,11 @@ public record EvalRunResponse(
         OffsetDateTime createdAt,
         OffsetDateTime startedAt,
         OffsetDateTime completedAt,
-        List<EvalCaseResultResponse> caseResults) {
+        List<EvalCaseResultResponse> caseResults,
+        String promptVersion,
+        String chatModel,
+        String providerName,
+        String runLabel,
+        Long avgLatencyMs,
+        Long totalDurationMs) {
 }

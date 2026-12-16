@@ -18,5 +18,6 @@ public record TicketDetailResponse(
         OrderResponse order,
         TicketDraftResponse latestDraft,
         List<ToolActionResponse> toolActions,
-        List<AiTraceResponse> recentTraces) {
+        List<AiTraceResponse> recentTraces,
+        List<TicketMessageResponse> messages) {
 }

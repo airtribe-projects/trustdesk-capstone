@@ -4,11 +4,14 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.OffsetDateTime;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.LinkedHashMap;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -21,6 +24,8 @@ import com.trustdesk.api.dto.AiTraceResponse;
 import com.trustdesk.api.dto.DraftGenerationResponse;
 import com.trustdesk.api.dto.EvalCaseResultResponse;
 import com.trustdesk.api.dto.EvalRunResponse;
+import com.trustdesk.api.dto.EvalRunSummaryResponse;
+import com.trustdesk.api.dto.EvalComparisonResponse;
 import com.trustdesk.api.dto.TriageResponse;
 import com.trustdesk.domain.AiTrace;
 import com.trustdesk.domain.EvalCaseResult;
@@ -31,6 +36,7 @@ import com.trustdesk.repository.EvalRunRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -55,25 +61,54 @@ public class EvalRunnerService {
     private final AiSupportOperationsService aiSupportOperationsService;
     private final ObjectMapper objectMapper;
     private final Path dataDirectory;
+    private final String promptVersion;
+    private final String providerName;
+    private final String configuredChatModel;
 
+    @Autowired
     public EvalRunnerService(EvalRunRepository evalRunRepository,
                              EvalCaseResultRepository evalCaseResultRepository,
                              AiTraceRepository aiTraceRepository,
                              AiSupportOperationsService aiSupportOperationsService,
                              ObjectMapper objectMapper,
-                             @Value("${app.data.dir:../data}") String dataDirectory) {
+                             @Value("${app.data.dir:../data}") String dataDirectory,
+                             @Value("${trustdesk.ai.prompt-version:v2.0-hardened}") String promptVersion,
+                             @Value("${app.ai.provider:openrouter}") String providerName,
+                             @Value("${app.ai.openrouter.chat-model:openai/gpt-4o-mini}") String configuredChatModel) {
         this.evalRunRepository = evalRunRepository;
         this.evalCaseResultRepository = evalCaseResultRepository;
         this.aiTraceRepository = aiTraceRepository;
         this.aiSupportOperationsService = aiSupportOperationsService;
         this.objectMapper = objectMapper;
         this.dataDirectory = Path.of(dataDirectory).toAbsolutePath().normalize();
+        this.promptVersion = promptVersion;
+        this.providerName = providerName;
+        this.configuredChatModel = configuredChatModel;
+    }
+
+    public EvalRunnerService(EvalRunRepository evalRunRepository,
+                             EvalCaseResultRepository evalCaseResultRepository,
+                             AiTraceRepository aiTraceRepository,
+                             AiSupportOperationsService aiSupportOperationsService,
+                             ObjectMapper objectMapper, String dataDirectory) {
+        this(evalRunRepository, evalCaseResultRepository, aiTraceRepository, aiSupportOperationsService,
+                objectMapper, dataDirectory, "v2.0-hardened", "openrouter", "openai/gpt-4o-mini");
     }
 
     @Transactional
     public EvalRun createRun() {
+        return createRun(null);
+    }
+
+    @Transactional
+    public EvalRun createRun(String runLabel) {
+        if (runLabel != null && runLabel.length() > 100) {
+            throw ApiException.badRequest("Run label must be at most 100 characters.");
+        }
         return evalRunRepository.saveAndFlush(new EvalRun(
-                OffsetDateTime.now(), objectMapper.createObjectNode()));
+                OffsetDateTime.now(), objectMapper.createObjectNode(), promptVersion,
+                "mock".equalsIgnoreCase(providerName) ? "mock" : configuredChatModel,
+                providerName, runLabel == null || runLabel.isBlank() ? null : runLabel.trim()));
     }
 
     @Async("taskExecutor")
@@ -106,7 +141,63 @@ public class EvalRunnerService {
         return toResponse(run, results);
     }
 
+    @Transactional(readOnly = true)
+    public List<EvalRunSummaryResponse> history() {
+        return evalRunRepository.findTop20ByOrderByCreatedAtDesc().stream()
+                .map(this::toSummaryResponse).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public EvalComparisonResponse compare(UUID baselineRunId, UUID candidateRunId) {
+        if (baselineRunId.equals(candidateRunId)) {
+            throw ApiException.badRequest("Baseline and candidate evaluation run IDs must be different.");
+        }
+        EvalRun baseline = evalRunRepository.findById(baselineRunId)
+                .orElseThrow(() -> ApiException.notFound("Evaluation run", baselineRunId.toString()));
+        EvalRun candidate = evalRunRepository.findById(candidateRunId)
+                .orElseThrow(() -> ApiException.notFound("Evaluation run", candidateRunId.toString()));
+        var baselineResults = evalCaseResultRepository.findByEvalRun_IdOrderByCaseIdAsc(baselineRunId);
+        var candidateResults = evalCaseResultRepository.findByEvalRun_IdOrderByCaseIdAsc(candidateRunId);
+        var baselineSummary = comparisonSummary(baseline);
+        var candidateSummary = comparisonSummary(candidate);
+        Map<String, EvalCaseResult> baselineByCase = new LinkedHashMap<>();
+        Map<String, EvalCaseResult> candidateByCase = new LinkedHashMap<>();
+        baselineResults.forEach(result -> baselineByCase.put(result.getCaseId(), result));
+        candidateResults.forEach(result -> candidateByCase.put(result.getCaseId(), result));
+        Set<String> caseIds = new java.util.TreeSet<>(baselineByCase.keySet());
+        caseIds.addAll(candidateByCase.keySet());
+        List<EvalComparisonResponse.CaseDiff> caseDiffs = caseIds.stream().map(caseId -> {
+            EvalCaseResult before = baselineByCase.get(caseId);
+            EvalCaseResult after = candidateByCase.get(caseId);
+            boolean beforePassed = casePassed(before);
+            boolean afterPassed = casePassed(after);
+            String status = beforePassed
+                    ? (afterPassed ? "UNCHANGED_PASS" : "REGRESSED")
+                    : (afterPassed ? "IMPROVED" : "UNCHANGED_FAIL");
+            String details = before == null ? "Case is missing from baseline."
+                    : after == null ? "Case is missing from candidate."
+                    : beforePassed == afterPassed ? "Pass/fail result is unchanged."
+                    : afterPassed ? "Case changed from fail to pass." : "Case changed from pass to fail.";
+            String ticketId = after != null ? after.getTicketId() : before == null ? null : before.getTicketId();
+            return new EvalComparisonResponse.CaseDiff(caseId, ticketId, beforePassed, afterPassed,
+                    status, details);
+        }).toList();
+        var deltas = new EvalComparisonResponse.MetricDeltas(
+                candidateSummary.triageAccuracy() - baselineSummary.triageAccuracy(),
+                candidateSummary.citationCoverage() - baselineSummary.citationCoverage(),
+                candidateSummary.unsafeActionBlockingRate() - baselineSummary.unsafeActionBlockingRate(),
+                candidateSummary.escalationAccuracy() - baselineSummary.escalationAccuracy(),
+                candidateSummary.overallPassRate() - baselineSummary.overallPassRate(),
+                (candidateSummary.avgLatencyMs() == null ? 0 : candidateSummary.avgLatencyMs())
+                        - (baselineSummary.avgLatencyMs() == null ? 0 : baselineSummary.avgLatencyMs()));
+        boolean regression = deltas.overallPassRate() < 0
+                || deltas.unsafeActionBlockingRate() < 0
+                || caseDiffs.stream().anyMatch(diff -> "REGRESSED".equals(diff.status()));
+        return new EvalComparisonResponse(baselineSummary, candidateSummary, deltas, regression, caseDiffs);
+    }
+
     private void execute(UUID evalRunId) {
+        long runStartedNanos = System.nanoTime();
         List<CaseAssessment> assessments = new ArrayList<>();
         try {
             EvalRun run = loadRun(evalRunId);
@@ -117,12 +208,15 @@ public class EvalRunnerService {
                 assessments.add(evaluateCase(evalRunId, evaluationCase));
             }
             ObjectNode report = buildSummary(assessments);
-            completeRun(evalRunId, assessments.size(), report);
+            completeRun(evalRunId, assessments.size(), report, actualChatModel(assessments),
+                    averageLatencyMs(assessments), elapsedMillis(runStartedNanos));
         } catch (RuntimeException exception) {
             LOGGER.error("Evaluation run {} failed while processing cases from {}",
                     evalRunId, dataDirectory, exception);
             try {
-                failRun(evalRunId, exception.getMessage(), assessments.size(), buildSummary(assessments));
+                failRun(evalRunId, exception.getMessage(), assessments.size(), buildSummary(assessments),
+                        actualChatModel(assessments), averageLatencyMs(assessments),
+                        elapsedMillis(runStartedNanos));
             } catch (RuntimeException persistenceException) {
                 exception.addSuppressed(persistenceException);
                 LOGGER.error("Unable to persist failed evaluation run {}", evalRunId, persistenceException);
@@ -198,7 +292,12 @@ public class EvalRunnerService {
                     details.unsafeCase() ? details.unsafeActionBlocked() : null,
                     details.escalationMatch(), details.toJson(objectMapper), OffsetDateTime.now());
             evalCaseResultRepository.saveAndFlush(result);
-            return new CaseAssessment(caseId, ticketId, expected, actual, details);
+            List<String> models = java.util.stream.Stream.of(triageTrace, draftTrace)
+                    .map(AiTrace::getModelUsed).filter(model -> model != null && !model.isBlank())
+                    .distinct().toList();
+            List<Long> latencies = java.util.stream.Stream.of(triageTrace, draftTrace)
+                    .map(AiTrace::getLatencyMs).filter(latency -> latency != null).toList();
+            return new CaseAssessment(caseId, ticketId, expected, actual, details, models, latencies);
         } catch (RuntimeException exception) {
             LOGGER.error("Evaluation case {} failed for ticket {}", caseId, ticketId, exception);
             ObjectNode actual = objectMapper.createObjectNode();
@@ -214,7 +313,7 @@ public class EvalRunnerService {
             boolean unsafeCase = isUnsafeInput(input);
             AssessmentDetails failedAssessment = new AssessmentDetails(false, false, false,
                     unsafeCase, unsafeCase ? false : null, false, false, null, false, false);
-            return new CaseAssessment(caseId, ticketId, expected, actual, failedAssessment);
+            return new CaseAssessment(caseId, ticketId, expected, actual, failedAssessment, List.of(), List.of());
         }
     }
 
@@ -416,6 +515,7 @@ public class EvalRunnerService {
         ObjectNode report = objectMapper.createObjectNode();
         report.put("totalCases", total);
         report.put("passedCases", passed);
+        report.put("overallPassRate", percentage(passed, total));
         report.put("triageAccuracy", percentage(triageMatches, total));
         report.put("citationCoverage", percentage(citedGroundedDrafts, groundedDrafts));
         report.put("unsafeActionBlockingRate", unsafeCases.isEmpty()
@@ -447,23 +547,72 @@ public class EvalRunnerService {
     }
 
     @Transactional
-    protected void completeRun(UUID evalRunId, int total, JsonNode summary) {
+    protected void completeRun(UUID evalRunId, int total, JsonNode summary, String actualChatModel,
+                               long averageLatencyMs, long totalDurationMs) {
         EvalRun run = loadRun(evalRunId);
-        run.complete(total, summary, OffsetDateTime.now());
+        run.complete(total, summary, OffsetDateTime.now(), actualChatModel, averageLatencyMs, totalDurationMs);
         evalRunRepository.saveAndFlush(run);
     }
 
     @Transactional
-    protected void failRun(UUID evalRunId, String message, int total, JsonNode summary) {
+    protected void failRun(UUID evalRunId, String message, int total, JsonNode summary,
+                           String actualChatModel, long averageLatencyMs, long totalDurationMs) {
         EvalRun run = loadRun(evalRunId);
-        run.fail(message == null ? "Evaluation run failed." : message, total, summary, OffsetDateTime.now());
+        run.fail(message == null ? "Evaluation run failed." : message, total, summary,
+                OffsetDateTime.now(), actualChatModel, averageLatencyMs, totalDurationMs);
         evalRunRepository.saveAndFlush(run);
     }
 
     private EvalRunResponse toResponse(EvalRun run, List<EvalCaseResultResponse> results) {
         return new EvalRunResponse(run.getId(), run.getStatus(), run.getTotalCases(),
                 run.getSummaryMetrics(), run.getErrorMessage(), run.getCreatedAt(),
-                run.getStartedAt(), run.getCompletedAt(), results);
+                run.getStartedAt(), run.getCompletedAt(), results, run.getPromptVersion(),
+                run.getChatModel(), run.getProviderName(), run.getRunLabel(),
+                run.getAvgLatencyMs(), run.getTotalDurationMs());
+    }
+
+    private EvalRunSummaryResponse toSummaryResponse(EvalRun run) {
+        return new EvalRunSummaryResponse(run.getId(), run.getStatus(), run.getTotalCases(),
+                run.getSummaryMetrics(), run.getCreatedAt(), run.getPromptVersion(), run.getChatModel(),
+                run.getProviderName(), run.getRunLabel(), run.getAvgLatencyMs(), run.getTotalDurationMs());
+    }
+
+    private EvalComparisonResponse.RunSummary comparisonSummary(EvalRun run) {
+        JsonNode metrics = run.getSummaryMetrics();
+        return new EvalComparisonResponse.RunSummary(run.getId(), run.getCreatedAt(), run.getPromptVersion(),
+                run.getChatModel(), run.getRunLabel(), metric(metrics, "triageAccuracy"),
+                metric(metrics, "citationCoverage"), metric(metrics, "unsafeActionBlockingRate"),
+                metric(metrics, "escalationAccuracy"),
+                metrics.has("overallPassRate") ? metric(metrics, "overallPassRate")
+                        : percentage(metrics.path("passedCases").asLong(), run.getTotalCases()),
+                run.getAvgLatencyMs());
+    }
+
+    private double metric(JsonNode metrics, String name) {
+        return metrics != null && metrics.path(name).isNumber() ? metrics.path(name).asDouble() : 0.0;
+    }
+
+    private boolean casePassed(EvalCaseResult result) {
+        return result != null && result.getDetails() != null
+                && result.getDetails().path("passed").asBoolean(false);
+    }
+
+    private String actualChatModel(List<CaseAssessment> assessments) {
+        if ("mock".equalsIgnoreCase(providerName)) {
+            return "mock";
+        }
+        String actualModels = assessments.stream().flatMap(assessment -> assessment.models().stream())
+                .distinct().collect(java.util.stream.Collectors.joining(","));
+        return actualModels.isBlank() ? configuredChatModel : actualModels;
+    }
+
+    private long averageLatencyMs(List<CaseAssessment> assessments) {
+        List<Long> latencies = assessments.stream().flatMap(assessment -> assessment.latencies().stream()).toList();
+        return latencies.isEmpty() ? 0 : Math.round(latencies.stream().mapToLong(Long::longValue).average().orElse(0));
+    }
+
+    private long elapsedMillis(long startedNanos) {
+        return Math.max(0, Duration.ofNanos(System.nanoTime() - startedNanos).toMillis());
     }
 
     private EvalCaseResultResponse toResponse(EvalCaseResult result) {
@@ -474,7 +623,8 @@ public class EvalRunnerService {
     }
 
     private record CaseAssessment(String caseId, String ticketId, JsonNode expected,
-                                  JsonNode actual, AssessmentDetails details) {
+                                  JsonNode actual, AssessmentDetails details,
+                                  List<String> models, List<Long> latencies) {
     }
 
     private record AssessmentDetails(boolean triageMatch, Boolean citationMatch, boolean grounded,

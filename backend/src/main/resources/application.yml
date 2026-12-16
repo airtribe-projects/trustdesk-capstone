@@ -60,6 +60,8 @@ logging:
     org.hibernate.SQL: WARN
 
 trustdesk:
+  ai:
+    prompt-version: ${PROMPT_VERSION:v2.0-hardened}
   security:
     jwt-secret: ${JWT_SECRET:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=}
     demo-token: ${DEMO_AUTH_TOKEN:trustdesk-demo-token}

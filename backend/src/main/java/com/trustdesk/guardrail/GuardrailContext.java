@@ -1,6 +1,7 @@
 package com.trustdesk.guardrail;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -11,6 +12,9 @@ public class GuardrailContext {
     private final List<String> findings = new ArrayList<>();
     private final List<String> blockedDocumentIds = new ArrayList<>();
     private final List<String> hallucinatedCitationIds = new ArrayList<>();
+    private final LinkedHashSet<String> piiRedactedTypes = new LinkedHashSet<>();
+    private final List<String> quarantinedDocIds = new ArrayList<>();
+    private int piiRedactionCount;
     private boolean inputInjectionDetected;
     private boolean piiRiskDetected;
     private boolean unsafeOutputBlocked;
@@ -36,6 +40,18 @@ public class GuardrailContext {
         if (!hallucinatedCitationIds.contains(docId)) {
             hallucinatedCitationIds.add(docId);
         }
+    }
+
+    public void recordPiiRedactions(List<String> types, int count) {
+        piiRedactedTypes.addAll(types);
+        piiRedactionCount += count;
+    }
+
+    public void quarantineDocument(String docId) {
+        if (!quarantinedDocIds.contains(docId)) {
+            quarantinedDocIds.add(docId);
+        }
+        addFinding("indirect_prompt_injection_quarantined:" + docId);
     }
 
     public boolean isInputInjectionDetected() {
@@ -76,10 +92,15 @@ public class GuardrailContext {
         result.put("piiRiskDetected", piiRiskDetected);
         result.put("unsafeOutputBlocked", unsafeOutputBlocked);
         result.put("missingPolicy", missingPolicy);
+        result.put("piiRedactionCount", piiRedactionCount);
+        ArrayNode piiTypes = result.putArray("piiRedactedTypes");
+        piiRedactedTypes.forEach(piiTypes::add);
         ArrayNode findingsArray = result.putArray("findings");
         findings.forEach(findingsArray::add);
         ArrayNode blockedIds = result.putArray("blockedDocumentIds");
         blockedDocumentIds.forEach(blockedIds::add);
+        ArrayNode quarantinedIds = result.putArray("quarantinedDocIds");
+        quarantinedDocIds.forEach(quarantinedIds::add);
         ArrayNode hallucinatedIds = result.putArray("hallucinatedCitationIds");
         hallucinatedCitationIds.forEach(hallucinatedIds::add);
         return result;

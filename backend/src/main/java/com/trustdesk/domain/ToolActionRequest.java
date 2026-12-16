@@ -55,6 +55,9 @@ public class ToolActionRequest {
     @Column(name = "rejection_reason")
     private String rejectionReason;
 
+    @Column(name = "review_note")
+    private String reviewNote;
+
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "execution_result", columnDefinition = "jsonb")
     private JsonNode executionResult;
@@ -139,6 +142,10 @@ public class ToolActionRequest {
         return rejectionReason;
     }
 
+    public String getReviewNote() {
+        return reviewNote;
+    }
+
     public JsonNode getExecutionResult() {
         return executionResult;
     }
@@ -159,10 +166,11 @@ public class ToolActionRequest {
         return updatedAt;
     }
 
-    public void approve(String actor, String executionKey, OffsetDateTime updatedAt) {
+    public void approve(String actor, String executionKey, String note, OffsetDateTime updatedAt) {
         this.status = "APPROVED";
         this.reviewedBy = actor;
         this.executionIdempotencyKey = executionKey;
+        this.reviewNote = note;
         this.updatedAt = updatedAt;
     }
 
@@ -176,6 +184,7 @@ public class ToolActionRequest {
         this.status = "REJECTED";
         this.reviewedBy = actor;
         this.rejectionReason = reason;
+        this.reviewNote = reason;
         this.updatedAt = updatedAt;
     }
 }

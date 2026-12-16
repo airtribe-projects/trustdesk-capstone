@@ -30,17 +30,20 @@ public class TicketService {
     private final ToolActionRequestRepository toolActionRequestRepository;
     private final AiTraceRepository aiTraceRepository;
     private final DtoMapper dtoMapper;
+    private final TicketMessageService ticketMessageService;
 
     public TicketService(TicketRepository ticketRepository,
                          TicketDraftRepository ticketDraftRepository,
                          ToolActionRequestRepository toolActionRequestRepository,
                          AiTraceRepository aiTraceRepository,
-                         DtoMapper dtoMapper) {
+                         DtoMapper dtoMapper,
+                         TicketMessageService ticketMessageService) {
         this.ticketRepository = ticketRepository;
         this.ticketDraftRepository = ticketDraftRepository;
         this.toolActionRequestRepository = toolActionRequestRepository;
         this.aiTraceRepository = aiTraceRepository;
         this.dtoMapper = dtoMapper;
+        this.ticketMessageService = ticketMessageService;
     }
 
     @Transactional(readOnly = true)
@@ -70,7 +73,7 @@ public class TicketService {
                 ticket.getBody(), ticket.getCreatedAt().toString(), ticket.getStatus(),
                 ticket.getTriageCategory(), ticket.getPriority(), ticket.getSentiment(),
                 ticket.isEscalationFlag(), ticket.getEscalationReason(), customer, order,
-                draft, actions, traces);
+                draft, actions, traces, ticketMessageService.list(ticketId));
     }
 
     private String blankToNull(String value) {

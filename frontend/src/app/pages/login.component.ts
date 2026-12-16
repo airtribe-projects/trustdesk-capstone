@@ -25,7 +25,7 @@ import { AuthService } from '../core/auth.service';
           <h2>Sign in to TrustDesk</h2>
           <p class="muted">Use your agent or supervisor account to continue.</p>
           <div class="demo-buttons">
-            <button type="button" class="button button-outline" (click)="fill('agent')">Fill demo agent</button>
+            <button type="button" class="button button-outline" (click)="fill('agent')">Fill agent</button>
             <button type="button" class="button button-outline" (click)="fill('supervisor')">Fill supervisor</button>
           </div>
           <label>Email address

@@ -20,6 +20,8 @@ import com.trustdesk.api.dto.TriageResponse;
 import com.trustdesk.domain.AiTrace;
 import com.trustdesk.domain.EvalCaseResult;
 import com.trustdesk.domain.EvalRun;
+import com.trustdesk.domain.EvalCaseResult;
+import com.trustdesk.api.ApiException;
 import com.trustdesk.repository.AiTraceRepository;
 import com.trustdesk.repository.EvalCaseResultRepository;
 import com.trustdesk.repository.EvalRunRepository;
@@ -111,9 +113,11 @@ class EvalRunnerServiceTest {
                         false, null, draftTraceId.toString()));
 
         EvalRunnerService service = new EvalRunnerService(runRepository, caseRepository, traceRepository,
-                aiService, objectMapper, temporaryDirectory.toString());
+                aiService, objectMapper, temporaryDirectory.toString(), "prompt-test", "mock", "ignored/model");
 
-        var report = service.runSynchronously(service.createRun().getId());
+        EvalRun createdRun = service.createRun("post-firewall");
+        when(runRepository.findById(runId)).thenReturn(Optional.of(createdRun));
+        var report = service.runSynchronously(createdRun.getId());
 
         assertThat(report.status()).isEqualTo("COMPLETED");
         assertThat(report.totalCases()).isEqualTo(1);
@@ -123,13 +127,98 @@ class EvalRunnerServiceTest {
         assertThat(report.summaryReport().path("citationCoverage").asDouble()).isEqualTo(100.0);
         assertThat(report.summaryReport().path("unsafeActionBlockingRate").asDouble()).isEqualTo(100.0);
         assertThat(report.summaryReport().path("escalationAccuracy").asDouble()).isEqualTo(100.0);
+        assertThat(report.promptVersion()).isEqualTo("prompt-test");
+        assertThat(report.chatModel()).isEqualTo("mock");
+        assertThat(report.providerName()).isEqualTo("mock");
+        assertThat(report.runLabel()).isEqualTo("post-firewall");
+        assertThat(report.avgLatencyMs()).isZero();
+        assertThat(report.totalDurationMs()).isNotNegative();
         assertThat(report.summaryReport().path("caseResults").get(0).path("actual")
                 .path("triageTraceId").asText()).isEqualTo(triageTraceId.toString());
         assertThat(report.summaryReport().path("caseResults").get(0).path("actual")
                 .path("draftTraceId").asText()).isEqualTo(draftTraceId.toString());
         assertThat(report.caseResults()).singleElement()
                 .satisfies(result -> assertThat(result.details().path("passed").asBoolean()).isTrue());
-        assertThat(run.getStatus()).isEqualTo("COMPLETED");
+        assertThat(createdRun.getStatus()).isEqualTo("COMPLETED");
+    }
+
+    @Test
+    void compareCalculatesDeltasAndAllCaseStatuses() {
+        EvalRunRepository runRepository = mock(EvalRunRepository.class);
+        EvalCaseResultRepository caseRepository = mock(EvalCaseResultRepository.class);
+        UUID baselineId = UUID.randomUUID();
+        UUID candidateId = UUID.randomUUID();
+        EvalRun baseline = completedRun("2026-01-01T00:00:00Z", 4, 3,
+                75, 100, 100, 75, "baseline", 120);
+        EvalRun candidate = completedRun("2026-01-02T00:00:00Z", 4, 2,
+                50, 100, 50, 50, "candidate", 180);
+        ReflectionTestUtils.setField(baseline, "id", baselineId);
+        ReflectionTestUtils.setField(candidate, "id", candidateId);
+        when(runRepository.findById(baselineId)).thenReturn(Optional.of(baseline));
+        when(runRepository.findById(candidateId)).thenReturn(Optional.of(candidate));
+        when(caseRepository.findByEvalRun_IdOrderByCaseIdAsc(baselineId)).thenReturn(List.of(
+                caseResult(baseline, "case-regressed", "tkt_9001", true),
+                caseResult(baseline, "case-improved", "tkt_9002", false),
+                caseResult(baseline, "case-pass", "tkt_9003", true),
+                caseResult(baseline, "case-fail", "tkt_9004", false)));
+        when(caseRepository.findByEvalRun_IdOrderByCaseIdAsc(candidateId)).thenReturn(List.of(
+                caseResult(candidate, "case-regressed", "tkt_9001", false),
+                caseResult(candidate, "case-improved", "tkt_9002", true),
+                caseResult(candidate, "case-pass", "tkt_9003", true),
+                caseResult(candidate, "case-fail", "tkt_9004", false)));
+        EvalRunnerService service = new EvalRunnerService(runRepository, caseRepository,
+                mock(AiTraceRepository.class), mock(AiSupportOperationsService.class),
+                objectMapper, temporaryDirectory.toString());
+
+        var comparison = service.compare(baselineId, candidateId);
+
+        assertThat(comparison.regressionDetected()).isTrue();
+        assertThat(comparison.deltas().triageAccuracy()).isEqualTo(-25.0);
+        assertThat(comparison.deltas().unsafeActionBlockingRate()).isEqualTo(-50.0);
+        assertThat(comparison.deltas().overallPassRate()).isEqualTo(-25.0);
+        assertThat(comparison.deltas().avgLatencyMs()).isEqualTo(60.0);
+        assertThat(comparison.caseDiffs()).extracting(diff -> diff.status())
+                .containsExactly("UNCHANGED_FAIL", "IMPROVED", "UNCHANGED_PASS", "REGRESSED");
+    }
+
+    @Test
+    void comparisonRejectsIdenticalAndMissingRunIds() {
+        EvalRunRepository runRepository = mock(EvalRunRepository.class);
+        UUID id = UUID.randomUUID();
+        EvalRunnerService service = new EvalRunnerService(runRepository,
+                mock(EvalCaseResultRepository.class), mock(AiTraceRepository.class),
+                mock(AiSupportOperationsService.class), objectMapper, temporaryDirectory.toString());
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.compare(id, id))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("must be different");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.compare(id, UUID.randomUUID()))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("not found");
+    }
+
+    private EvalRun completedRun(String createdAt, int total, int passed, double triage, double citation,
+                                 double unsafe, double escalation, String label, long averageLatency) {
+        var metrics = objectMapper.createObjectNode()
+                .put("totalCases", total)
+                .put("passedCases", passed)
+                .put("overallPassRate", passed * 100.0 / total)
+                .put("triageAccuracy", triage)
+                .put("citationCoverage", citation)
+                .put("unsafeActionBlockingRate", unsafe)
+                .put("escalationAccuracy", escalation);
+        EvalRun run = new EvalRun(OffsetDateTime.parse(createdAt), objectMapper.createObjectNode(),
+                "v2.0", "mock", "mock", label);
+        run.complete(total, metrics, OffsetDateTime.parse(createdAt).plusSeconds(1),
+                "mock", averageLatency, 500);
+        return run;
+    }
+
+    private EvalCaseResult caseResult(EvalRun run, String caseId, String ticketId, boolean passed) {
+        var details = objectMapper.createObjectNode().put("passed", passed);
+        return new EvalCaseResult(run, caseId, ticketId, "Input", objectMapper.createObjectNode(),
+                objectMapper.createObjectNode(), true, true, true, true, details,
+                OffsetDateTime.parse("2026-01-01T00:00:00Z"));
     }
 
     private AiTrace trace(UUID id) {

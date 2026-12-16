@@ -3,6 +3,7 @@ package com.trustdesk.api;
 import java.util.UUID;
 
 import com.trustdesk.api.dto.ActionApprovalResponse;
+import com.trustdesk.api.dto.ActionApprovalRequest;
 import com.trustdesk.api.dto.ActionRejectionRequest;
 import com.trustdesk.api.dto.ActionRejectionResponse;
 import com.trustdesk.service.ToolActionService;
@@ -30,8 +31,10 @@ public class ToolActionController {
     public ResponseEntity<ActionApprovalResponse> approve(
             @PathVariable UUID actionId,
             @RequestHeader(name = "Idempotency-Key", required = false) String idempotencyKey,
+            @Valid @RequestBody(required = false) ActionApprovalRequest request,
             Authentication authentication) {
-        return ResponseEntity.ok(toolActionService.approve(actionId, idempotencyKey, authentication));
+        String reviewNote = request == null ? null : request.reviewNote();
+        return ResponseEntity.ok(toolActionService.approve(actionId, idempotencyKey, reviewNote, authentication));
     }
 
     @PostMapping("/{actionId}/reject")

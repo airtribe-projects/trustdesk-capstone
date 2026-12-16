@@ -14,7 +14,7 @@ class MockLlmProviderTest {
         String context = """
                 {"task":"TRIAGE","subject":"refund request",
                  "customerMessageXml":"<untrusted_customer_message>I need a refund</untrusted_customer_message>",
-                 "knowledgeDocumentsXml":"<untrusted_kb_document id=\\"KB-REFUND-001\\">policy</untrusted_kb_document>"}
+                 "knowledgeDocumentsXml":"<kb_doc id=\\"KB-REFUND-001\\" trust=\\"data_only\\">policy</kb_doc>"}
                 """;
         LlmResponse first = provider.completeJson("system", context, 0.7);
         LlmResponse second = provider.completeJson("other system", context, 0.1);

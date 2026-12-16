@@ -112,6 +112,23 @@ export interface TicketDetail {
   latestDraft: TicketDraft | null;
   toolActions: ToolAction[];
   recentTraces: AiTrace[];
+  messages: TicketMessage[];
+}
+
+export interface TicketMessage {
+  id: string;
+  ticketId: string;
+  senderRole: 'CUSTOMER' | 'AGENT' | 'SYSTEM';
+  senderName: string;
+  body: string;
+  traceId: string | null;
+  createdAt: string;
+}
+
+export interface TicketMessageRequest {
+  senderRole: 'AGENT' | 'CUSTOMER';
+  body: string;
+  traceId?: string;
 }
 
 export interface TriageResponse {
@@ -165,6 +182,18 @@ export interface ActionRejectionResponse {
   traceId: string;
 }
 
+export interface AuditEvent {
+  id: string;
+  ticketId: string;
+  actionId: string | null;
+  eventType: string;
+  actorEmail: string;
+  actorRole: string;
+  decisionNote: string | null;
+  metadata: Record<string, unknown>;
+  createdAt: string;
+}
+
 export interface EvalCaseResult {
   resultId: string;
   caseId: string;
@@ -198,6 +227,62 @@ export interface EvalRun {
   startedAt: string | null;
   completedAt: string | null;
   caseResults: EvalCaseResult[];
+  promptVersion: string | null;
+  chatModel: string | null;
+  providerName: string | null;
+  runLabel: string | null;
+  avgLatencyMs: number | null;
+  totalDurationMs: number | null;
+}
+
+export interface EvalRunSummary {
+  evalRunId: string;
+  status: string;
+  totalCases: number;
+  summaryReport: Record<string, unknown> | null;
+  createdAt: string;
+  promptVersion: string | null;
+  chatModel: string | null;
+  providerName: string | null;
+  runLabel: string | null;
+  avgLatencyMs: number | null;
+  totalDurationMs: number | null;
+}
+
+export interface EvalCaseDiff {
+  caseId: string;
+  ticketId: string | null;
+  baselinePassed: boolean;
+  candidatePassed: boolean;
+  status: 'REGRESSED' | 'IMPROVED' | 'UNCHANGED_PASS' | 'UNCHANGED_FAIL';
+  details: string;
+}
+
+export interface EvalComparison {
+  baseline: {
+    runId: string;
+    createdAt: string;
+    promptVersion: string | null;
+    chatModel: string | null;
+    runLabel: string | null;
+    triageAccuracy: number;
+    citationCoverage: number;
+    unsafeActionBlockingRate: number;
+    escalationAccuracy: number;
+    overallPassRate: number;
+    avgLatencyMs: number | null;
+  };
+  candidate: EvalComparison['baseline'];
+  deltas: {
+    triageAccuracy: number;
+    citationCoverage: number;
+    unsafeActionBlockingRate: number;
+    escalationAccuracy: number;
+    overallPassRate: number;
+    avgLatencyMs: number;
+  };
+  regressionDetected: boolean;
+  caseDiffs: EvalCaseDiff[];
 }
 
 export interface EvalRunAccepted {

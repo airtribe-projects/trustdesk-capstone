@@ -29,21 +29,25 @@ public class ToolActionService {
     private final Map<String, SupportToolExecutor> executorByName;
     private final TraceRecorder traceRecorder;
     private final ObjectMapper objectMapper;
+    private final AuditEventService auditEventService;
 
     public ToolActionService(ToolActionRequestRepository actionRepository,
                              List<SupportToolExecutor> executors,
                              TraceRecorder traceRecorder,
-                             ObjectMapper objectMapper) {
+                             ObjectMapper objectMapper,
+                             AuditEventService auditEventService) {
         this.actionRepository = actionRepository;
         this.executorByName = executors.stream().collect(Collectors.toUnmodifiableMap(
                 SupportToolExecutor::toolName, Function.identity()));
         this.traceRecorder = traceRecorder;
         this.objectMapper = objectMapper;
+        this.auditEventService = auditEventService;
     }
 
     @Transactional
-    public ActionApprovalResponse approve(UUID actionId, String idempotencyKey, Authentication authentication) {
-        String actor = requireHuman(authentication);
+    public ActionApprovalResponse approve(UUID actionId, String idempotencyKey, String reviewNote,
+                                          Authentication authentication) {
+        String actor = requireSupervisor(authentication, actionId);
         String key = validateIdempotencyKey(idempotencyKey);
         var existingKey = actionRepository.findByExecutionIdempotencyKey(key);
         if (existingKey.isPresent()) {
@@ -75,8 +79,10 @@ public class ToolActionService {
         }
         validateAction(action);
 
-        action.approve(actor, key, OffsetDateTime.now());
+        action.approve(actor, key, normalizeNote(reviewNote), OffsetDateTime.now());
         actionRepository.flush();
+        auditEventService.record(action.getTicket(), action.getId(), "ACTION_APPROVED", actor,
+                roleOf(authentication), normalizeNote(reviewNote), auditMetadata(action, key));
         AiTrace approvalTrace = recordTrace(action, "TOOL_APPROVAL", "APPROVED", actor, key,
                 "Human approval recorded.");
 
@@ -100,12 +106,14 @@ public class ToolActionService {
         result.put("executionTraceId", executionTrace.getId().toString());
         action.execute(result, OffsetDateTime.now());
         actionRepository.flush();
+        auditEventService.record(action.getTicket(), action.getId(), "ACTION_EXECUTED", actor,
+                roleOf(authentication), normalizeNote(reviewNote), auditMetadata(action, key));
         return approvalResponse(action, false);
     }
 
     @Transactional
     public ActionRejectionResponse reject(UUID actionId, String reason, Authentication authentication) {
-        String actor = requireHuman(authentication);
+        String actor = requireSupervisor(authentication, actionId);
         if (reason == null || reason.isBlank() || reason.length() > 1000) {
             throw ApiException.badRequest("A rejection reason between 1 and 1000 characters is required.");
         }
@@ -120,6 +128,8 @@ public class ToolActionService {
 
         action.reject(actor, reason.trim(), OffsetDateTime.now());
         actionRepository.flush();
+        auditEventService.record(action.getTicket(), action.getId(), "ACTION_REJECTED", actor,
+                roleOf(authentication), reason.trim(), auditMetadata(action, null));
         AiTrace trace = recordTrace(action, "TOOL_APPROVAL", "REJECTED", actor, null,
                 reason.trim());
         return rejectionResponse(action, trace.getId().toString());
@@ -211,17 +221,42 @@ public class ToolActionService {
                 action.getRejectionReason(), action.getReviewedBy(), traceId);
     }
 
-    private String requireHuman(Authentication authentication) {
+    private String requireSupervisor(Authentication authentication, UUID actionId) {
         if (authentication == null || !authentication.isAuthenticated()) {
             throw ApiException.unauthorized("Human authentication is required.");
         }
-        boolean authorized = authentication.getAuthorities().stream()
+        boolean supervisor = authentication.getAuthorities().stream()
                 .map(GrantedAuthority::getAuthority)
-                .anyMatch(role -> "ROLE_AGENT".equals(role) || "ROLE_SUPERVISOR".equals(role));
-        if (!authorized) {
-            throw ApiException.forbidden("Only agents and supervisors may review support actions.");
+                .anyMatch("ROLE_SUPERVISOR"::equals);
+        if (!supervisor) {
+            actionRepository.findById(actionId).ifPresent(action -> auditEventService.recordRbacDenial(
+                    action.getTicket(), action.getId(), authentication.getName(), roleOf(authentication),
+                    auditMetadata(action, null)));
+            throw ApiException.forbidden("Supervisor role is required to approve or reject sensitive actions.");
         }
         return authentication.getName();
+    }
+
+    private String roleOf(Authentication authentication) {
+        return authentication.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .filter(authority -> authority.startsWith("ROLE_"))
+                .map(authority -> authority.substring("ROLE_".length()))
+                .findFirst()
+                .orElse("UNKNOWN");
+    }
+
+    private ObjectNode auditMetadata(ToolActionRequest action, String idempotencyKey) {
+        ObjectNode metadata = objectMapper.createObjectNode();
+        metadata.put("toolName", action.getTool().getToolName());
+        if (idempotencyKey != null) {
+            metadata.put("idempotencyKey", idempotencyKey);
+        }
+        return metadata;
+    }
+
+    private String normalizeNote(String note) {
+        return note == null || note.isBlank() ? null : note.trim();
     }
 
     private String validateIdempotencyKey(String key) {

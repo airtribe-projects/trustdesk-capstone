@@ -109,6 +109,10 @@ public class Ticket {
         return status;
     }
 
+    public void updateStatus(String status) {
+        this.status = status;
+    }
+
     public String getTriageCategory() {
         return triageCategory;
     }

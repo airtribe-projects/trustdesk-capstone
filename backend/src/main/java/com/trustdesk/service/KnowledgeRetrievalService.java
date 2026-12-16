@@ -14,6 +14,7 @@ import com.trustdesk.api.dto.KbSearchResult;
 import com.trustdesk.domain.KbDocument;
 import com.trustdesk.repository.KbDocumentRepository;
 import com.trustdesk.repository.KbDocumentSearchRow;
+import com.trustdesk.security.PiiRedactionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -30,15 +31,19 @@ public class KnowledgeRetrievalService {
 
     private final LlmProvider llmProvider;
     private final KbDocumentRepository kbDocumentRepository;
+    private final PiiRedactionService piiRedactionService;
 
-    public KnowledgeRetrievalService(LlmProvider llmProvider, KbDocumentRepository kbDocumentRepository) {
+    public KnowledgeRetrievalService(LlmProvider llmProvider, KbDocumentRepository kbDocumentRepository,
+                                     PiiRedactionService piiRedactionService) {
         this.llmProvider = llmProvider;
         this.kbDocumentRepository = kbDocumentRepository;
+        this.piiRedactionService = piiRedactionService;
     }
 
     @Transactional
     public void indexDocument(KbDocument document) {
-        float[] embedding = llmProvider.embed(document.getTitle() + "\n\n" + document.getContent());
+        String text = document.getTitle() + "\n\n" + document.getContent();
+        float[] embedding = llmProvider.embed(piiRedactionService.redact(text).redactedText());
         if (embedding == null) {
             if (kbDocumentRepository.clearEmbedding(document.getDocId()) != 1) {
                 throw new IllegalStateException("Knowledge-base document was not persisted before embedding: "
@@ -72,7 +77,7 @@ public class KnowledgeRetrievalService {
         int candidateLimit = Math.min(500, Math.max(topK * 10, 20));
         List<KbDocumentSearchRow> fullTextResults =
                 kbDocumentRepository.searchFullText(query.trim(), candidateLimit);
-        float[] queryEmbedding = llmProvider.embed(query.trim());
+        float[] queryEmbedding = llmProvider.embed(piiRedactionService.redact(query.trim()).redactedText());
         if (queryEmbedding == null) {
             return lexicalFallback(query, topK, fullTextResults);
         }

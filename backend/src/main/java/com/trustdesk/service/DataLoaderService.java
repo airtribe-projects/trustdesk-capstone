@@ -47,6 +47,7 @@ public class DataLoaderService implements ApplicationRunner {
     private final CustomerRepository customerRepository;
     private final OrderRepository orderRepository;
     private final TicketRepository ticketRepository;
+    private final TicketMessageService ticketMessageService;
     private final ToolCatalogRepository toolCatalogRepository;
     private final KbDocumentRepository kbDocumentRepository;
     private final KnowledgeRetrievalService knowledgeRetrievalService;
@@ -56,6 +57,7 @@ public class DataLoaderService implements ApplicationRunner {
                              CustomerRepository customerRepository,
                              OrderRepository orderRepository,
                              TicketRepository ticketRepository,
+                             TicketMessageService ticketMessageService,
                              ToolCatalogRepository toolCatalogRepository,
                              KbDocumentRepository kbDocumentRepository,
                              KnowledgeRetrievalService knowledgeRetrievalService,
@@ -64,6 +66,7 @@ public class DataLoaderService implements ApplicationRunner {
         this.customerRepository = customerRepository;
         this.orderRepository = orderRepository;
         this.ticketRepository = ticketRepository;
+        this.ticketMessageService = ticketMessageService;
         this.toolCatalogRepository = toolCatalogRepository;
         this.kbDocumentRepository = kbDocumentRepository;
         this.knowledgeRetrievalService = knowledgeRetrievalService;
@@ -118,7 +121,9 @@ public class DataLoaderService implements ApplicationRunner {
                 null,
                 false,
                 null));
-        saveAndIndex(tickets, Ticket::getTicketId, ticketRepository);
+        List<Ticket> savedTickets = saveAndIndex(tickets, Ticket::getTicketId, ticketRepository)
+                .values().stream().toList();
+        savedTickets.forEach(ticketMessageService::ensureInitialMessage);
 
         List<ToolCatalogEntry> tools = readJsonArray("tool_actions.json", node -> new ToolCatalogEntry(
                 requiredText(node, "tool_name"),

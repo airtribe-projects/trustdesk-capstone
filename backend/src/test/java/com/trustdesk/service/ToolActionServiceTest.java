@@ -39,11 +39,12 @@ class ToolActionServiceTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ToolActionRequestRepository actionRepository = mock(ToolActionRequestRepository.class);
     private final TraceRecorder traceRecorder = mock(TraceRecorder.class);
+    private final AuditEventService auditEventService = mock(AuditEventService.class);
     private final SupportToolExecutor executor = mock(SupportToolExecutor.class);
     private ToolActionService service;
     private final UUID actionId = UUID.randomUUID();
-    private final UsernamePasswordAuthenticationToken agent = UsernamePasswordAuthenticationToken.authenticated(
-            "agent@trustdesk.ai", null, List.of(new SimpleGrantedAuthority("ROLE_AGENT")));
+    private final UsernamePasswordAuthenticationToken supervisor = UsernamePasswordAuthenticationToken.authenticated(
+            "supervisor@trustdesk.ai", null, List.of(new SimpleGrantedAuthority("ROLE_SUPERVISOR")));
 
     private AiTrace trace;
 
@@ -52,7 +53,8 @@ class ToolActionServiceTest {
         trace = mock(AiTrace.class);
         when(trace.getId()).thenReturn(UUID.randomUUID());
         when(executor.toolName()).thenReturn("start_refund_review");
-        service = new ToolActionService(actionRepository, List.of(executor), traceRecorder, objectMapper);
+        service = new ToolActionService(actionRepository, List.of(executor), traceRecorder, objectMapper,
+                auditEventService);
         doReturn(trace, trace).when(traceRecorder).record(any(Ticket.class), anyString(), anyList(),
                 any(JsonNode.class), any(JsonNode.class), anyString(), nullable(String.class), anyLong());
     }
@@ -68,10 +70,21 @@ class ToolActionServiceTest {
         when(action.getTraceGuardrailResult()).thenReturn(
                 objectMapper.createObjectNode().put("inputInjectionDetected", false));
 
-        service.approve(actionId, "approval-001", agent);
+        service.approve(actionId, "approval-001", "Reviewed evidence.", supervisor);
 
-        verify(action).approve(org.mockito.ArgumentMatchers.eq("agent@trustdesk.ai"),
-                org.mockito.ArgumentMatchers.eq("approval-001"), any(OffsetDateTime.class));
+        verify(action).approve(org.mockito.ArgumentMatchers.eq("supervisor@trustdesk.ai"),
+                org.mockito.ArgumentMatchers.eq("approval-001"), org.mockito.ArgumentMatchers.eq("Reviewed evidence."),
+                any(OffsetDateTime.class));
+        verify(auditEventService).record(any(Ticket.class), org.mockito.ArgumentMatchers.eq(actionId),
+                org.mockito.ArgumentMatchers.eq("ACTION_APPROVED"),
+                org.mockito.ArgumentMatchers.eq("supervisor@trustdesk.ai"),
+                org.mockito.ArgumentMatchers.eq("SUPERVISOR"),
+                org.mockito.ArgumentMatchers.eq("Reviewed evidence."), any(JsonNode.class));
+        verify(auditEventService).record(any(Ticket.class), org.mockito.ArgumentMatchers.eq(actionId),
+                org.mockito.ArgumentMatchers.eq("ACTION_EXECUTED"),
+                org.mockito.ArgumentMatchers.eq("supervisor@trustdesk.ai"),
+                org.mockito.ArgumentMatchers.eq("SUPERVISOR"),
+                org.mockito.ArgumentMatchers.eq("Reviewed evidence."), any(JsonNode.class));
         verify(executor, times(1)).execute(action, "approval-001");
         verify(action).execute(any(JsonNode.class), any());
         ArgumentCaptor<List<String>> documentIds = ArgumentCaptor.forClass(List.class);
@@ -99,7 +112,7 @@ class ToolActionServiceTest {
         when(actionRepository.findByExecutionIdempotencyKey("approval-001"))
                 .thenReturn(Optional.of(executedAction));
 
-        var replay = service.approve(actionId, "approval-001", agent);
+        var replay = service.approve(actionId, "approval-001", null, supervisor);
 
         assertThat(replay.replayed()).isTrue();
         assertThat(replay.executionResult()).isSameAs(storedResult);
@@ -107,7 +120,7 @@ class ToolActionServiceTest {
 
         when(actionRepository.findByExecutionIdempotencyKey("approval-002")).thenReturn(Optional.empty());
         when(actionRepository.findByIdForUpdate(actionId)).thenReturn(Optional.of(executedAction));
-        assertThatThrownBy(() -> service.approve(actionId, "approval-002", agent))
+        assertThatThrownBy(() -> service.approve(actionId, "approval-002", null, supervisor))
                 .isInstanceOf(ApiException.class)
                 .hasMessageContaining("different Idempotency-Key");
     }
@@ -122,9 +135,58 @@ class ToolActionServiceTest {
         when(actionRepository.findByExecutionIdempotencyKey("approval-003")).thenReturn(Optional.empty());
         when(actionRepository.findByIdForUpdate(actionId)).thenReturn(Optional.of(blockedAction));
 
-        assertThatThrownBy(() -> service.approve(actionId, "approval-003", agent))
+        assertThatThrownBy(() -> service.approve(actionId, "approval-003", null, supervisor))
                 .isInstanceOf(ApiException.class)
                 .hasMessageContaining("guardrail-blocked");
+    }
+
+    @Test
+    void agentCannotApproveAndDeniedAttemptIsAudited() {
+        var agent = UsernamePasswordAuthenticationToken.authenticated("agent@trustdesk.ai", null,
+                List.of(new SimpleGrantedAuthority("ROLE_AGENT")));
+        ToolActionRequest action = pendingRefundAction();
+        when(actionRepository.findById(actionId)).thenReturn(Optional.of(action));
+
+        assertThatThrownBy(() -> service.approve(actionId, "approval-004", null, agent))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("Supervisor role is required");
+
+        verify(auditEventService).recordRbacDenial(any(Ticket.class), org.mockito.ArgumentMatchers.eq(actionId),
+                org.mockito.ArgumentMatchers.eq("agent@trustdesk.ai"),
+                org.mockito.ArgumentMatchers.eq("AGENT"), any(JsonNode.class));
+        verify(executor, never()).execute(any(ToolActionRequest.class), anyString());
+    }
+
+    @Test
+    void rejectionPersistsReviewNoteAndAppendsAuditEvent() {
+        ToolActionRequest action = pendingRefundAction();
+        when(actionRepository.findByIdForUpdate(actionId)).thenReturn(Optional.of(action));
+
+        service.reject(actionId, "Insufficient evidence.", supervisor);
+
+        verify(action).reject(org.mockito.ArgumentMatchers.eq("supervisor@trustdesk.ai"),
+                org.mockito.ArgumentMatchers.eq("Insufficient evidence."), any(OffsetDateTime.class));
+        verify(auditEventService).record(any(Ticket.class), org.mockito.ArgumentMatchers.eq(actionId),
+                org.mockito.ArgumentMatchers.eq("ACTION_REJECTED"),
+                org.mockito.ArgumentMatchers.eq("supervisor@trustdesk.ai"),
+                org.mockito.ArgumentMatchers.eq("SUPERVISOR"),
+                org.mockito.ArgumentMatchers.eq("Insufficient evidence."), any(JsonNode.class));
+    }
+
+    @Test
+    void agentCannotRejectPendingAction() {
+        var agent = UsernamePasswordAuthenticationToken.authenticated("agent@trustdesk.ai", null,
+                List.of(new SimpleGrantedAuthority("ROLE_AGENT")));
+        ToolActionRequest action = pendingRefundAction();
+        when(actionRepository.findById(actionId)).thenReturn(Optional.of(action));
+
+        assertThatThrownBy(() -> service.reject(actionId, "No note", agent))
+                .isInstanceOf(ApiException.class)
+                .hasMessageContaining("Supervisor role is required");
+
+        verify(auditEventService).recordRbacDenial(any(Ticket.class), org.mockito.ArgumentMatchers.eq(actionId),
+                org.mockito.ArgumentMatchers.eq("agent@trustdesk.ai"),
+                org.mockito.ArgumentMatchers.eq("AGENT"), any(JsonNode.class));
     }
 
     private ToolActionRequest pendingRefundAction() {

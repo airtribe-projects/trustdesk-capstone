@@ -43,14 +43,41 @@ public class EvalRun {
     @Column(name = "created_at", nullable = false)
     private OffsetDateTime createdAt;
 
+    @Column(name = "prompt_version", nullable = false)
+    private String promptVersion;
+
+    @Column(name = "chat_model")
+    private String chatModel;
+
+    @Column(name = "provider_name")
+    private String providerName;
+
+    @Column(name = "run_label")
+    private String runLabel;
+
+    @Column(name = "avg_latency_ms")
+    private Long avgLatencyMs;
+
+    @Column(name = "total_duration_ms")
+    private Long totalDurationMs;
+
     protected EvalRun() {
     }
 
-    public EvalRun(OffsetDateTime createdAt, JsonNode emptySummary) {
+    public EvalRun(OffsetDateTime createdAt, JsonNode emptySummary, String promptVersion,
+                   String chatModel, String providerName, String runLabel) {
         this.status = "PENDING";
         this.totalCases = 0;
         this.summaryMetrics = emptySummary;
         this.createdAt = createdAt;
+        this.promptVersion = promptVersion;
+        this.chatModel = chatModel;
+        this.providerName = providerName;
+        this.runLabel = runLabel;
+    }
+
+    public EvalRun(OffsetDateTime createdAt, JsonNode emptySummary) {
+        this(createdAt, emptySummary, "v1.0", null, null, null);
     }
 
     public void start(OffsetDateTime time) {
@@ -58,19 +85,27 @@ public class EvalRun {
         this.startedAt = time;
     }
 
-    public void complete(int total, JsonNode summary, OffsetDateTime time) {
+    public void complete(int total, JsonNode summary, OffsetDateTime time,
+                         String actualChatModel, long averageLatencyMs, long durationMs) {
         this.status = "COMPLETED";
         this.totalCases = total;
         this.summaryMetrics = summary;
         this.completedAt = time;
+        this.chatModel = actualChatModel;
+        this.avgLatencyMs = averageLatencyMs;
+        this.totalDurationMs = durationMs;
     }
 
-    public void fail(String message, int total, JsonNode summary, OffsetDateTime time) {
+    public void fail(String message, int total, JsonNode summary, OffsetDateTime time,
+                     String actualChatModel, long averageLatencyMs, long durationMs) {
         this.status = "FAILED";
         this.errorMessage = message;
         this.totalCases = total;
         this.summaryMetrics = summary;
         this.completedAt = time;
+        this.chatModel = actualChatModel;
+        this.avgLatencyMs = averageLatencyMs;
+        this.totalDurationMs = durationMs;
     }
 
     public UUID getId() {
@@ -103,5 +138,29 @@ public class EvalRun {
 
     public OffsetDateTime getCreatedAt() {
         return createdAt;
+    }
+
+    public String getPromptVersion() {
+        return promptVersion;
+    }
+
+    public String getChatModel() {
+        return chatModel;
+    }
+
+    public String getProviderName() {
+        return providerName;
+    }
+
+    public String getRunLabel() {
+        return runLabel;
+    }
+
+    public Long getAvgLatencyMs() {
+        return avgLatencyMs;
+    }
+
+    public Long getTotalDurationMs() {
+        return totalDurationMs;
     }
 }

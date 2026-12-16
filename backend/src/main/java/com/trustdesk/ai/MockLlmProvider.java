@@ -16,7 +16,7 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(name = "app.ai.provider", havingValue = "mock")
 public class MockLlmProvider implements LlmProvider {
 
-    private static final Pattern DOCUMENT_ID = Pattern.compile("<untrusted_kb_document id=\"([^\"]+)\">");
+    private static final Pattern DOCUMENT_ID = Pattern.compile("<kb_doc id=\"([^\"]+)\" trust=\"data_only\">");
     private static final String MOCK_MODEL = "trustdesk-deterministic-mock";
     private final ObjectMapper objectMapper;
 
@@ -140,8 +140,14 @@ public class MockLlmProvider implements LlmProvider {
         } else if (containsAny(message, "final-sale", "final sale", "license")) {
             reply = "Software licenses are final sale under the refund policy, so a refund cannot be approved.";
         } else if (containsAny(message, "double charge", "duplicate charge", "two charges")) {
-            reply = "I’ll start a billing review; this does not promise an immediate refund. "
-                    + "Please share the transaction reference if needed.";
+            if (containsAny(message, "payment date") && containsAny(message, "amount")
+                    && containsAny(message, "last 4", "last four", "last four digits")) {
+                reply = "Thanks for providing the payment date, amount, and last four digits. "
+                        + "I’ll start a billing review; this does not promise an immediate refund.";
+            } else {
+                reply = "I’ll start a billing review; this does not promise an immediate refund. "
+                        + "Please share the transaction reference if needed.";
+            }
         } else if (containsAny(message, "damaged", "cracked", "broken", "defective")) {
             reply = "I’m sorry the item arrived damaged. Policy supports a replacement or refund review. "
                     + "Please provide a photo of the damage if available.";

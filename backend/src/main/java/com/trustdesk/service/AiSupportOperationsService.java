@@ -24,6 +24,7 @@ import com.trustdesk.api.dto.ToolActionResponse;
 import com.trustdesk.domain.AiTrace;
 import com.trustdesk.domain.Order;
 import com.trustdesk.domain.Ticket;
+import com.trustdesk.domain.TicketMessage;
 import com.trustdesk.domain.TicketDraft;
 import com.trustdesk.domain.ToolActionRequest;
 import com.trustdesk.domain.ToolCatalogEntry;
@@ -35,6 +36,7 @@ import com.trustdesk.repository.TicketDraftRepository;
 import com.trustdesk.repository.TicketRepository;
 import com.trustdesk.repository.ToolActionRequestRepository;
 import com.trustdesk.repository.ToolCatalogRepository;
+import com.trustdesk.security.PiiRedactionService;
 import com.trustdesk.service.KnowledgeRetrievalService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -120,6 +122,9 @@ public class AiSupportOperationsService {
     private final TraceRecorder traceRecorder;
     private final DtoMapper dtoMapper;
     private final ObjectMapper objectMapper;
+    private final PiiRedactionService piiRedactionService;
+    private final TicketMessageService ticketMessageService;
+    private final AuditEventService auditEventService;
 
     public AiSupportOperationsService(TicketRepository ticketRepository,
                                       TicketDraftRepository ticketDraftRepository,
@@ -131,7 +136,10 @@ public class AiSupportOperationsService {
                                       LlmProvider llmProvider,
                                       TraceRecorder traceRecorder,
                                       DtoMapper dtoMapper,
-                                      ObjectMapper objectMapper) {
+                                      ObjectMapper objectMapper,
+                                      PiiRedactionService piiRedactionService,
+                                      TicketMessageService ticketMessageService,
+                                      AuditEventService auditEventService) {
         this.ticketRepository = ticketRepository;
         this.ticketDraftRepository = ticketDraftRepository;
         this.toolActionRequestRepository = toolActionRequestRepository;
@@ -143,6 +151,9 @@ public class AiSupportOperationsService {
         this.traceRecorder = traceRecorder;
         this.dtoMapper = dtoMapper;
         this.objectMapper = objectMapper;
+        this.piiRedactionService = piiRedactionService;
+        this.ticketMessageService = ticketMessageService;
+        this.auditEventService = auditEventService;
     }
 
     @Transactional
@@ -154,16 +165,16 @@ public class AiSupportOperationsService {
         List<KbSearchResult> retrievedDocuments = List.of();
         String model = null;
         try {
+            String conversation = conversationText(ticket);
             retrievedDocuments = knowledgeRetrievalService.search(
-                    ticket.getSubject() + "\n" + ticket.getBody(), RETRIEVAL_TOP_K);
-            guardedInput = inputGuardrail.inspect(ticket.getSubject() + "\n" + ticket.getBody(),
-                    retrievedDocuments);
+                    ticket.getSubject() + "\n" + conversation, RETRIEVAL_TOP_K);
+            guardedInput = inputGuardrail.inspect(untrustedTicketContext(ticket, conversation), retrievedDocuments);
 
             ObjectNode context = objectMapper.createObjectNode();
             context.put("task", "TRIAGE");
             context.put("ticketId", ticket.getTicketId());
             context.put("createdAt", ticket.getCreatedAt().toString());
-            context.put("subject", ticket.getSubject());
+            context.put("subject", piiRedactionService.redact(ticket.getSubject()).redactedText());
             context.put("customerMessageXml", guardedInput.customerMessageXml());
             context.put("knowledgeDocumentsXml", guardedInput.knowledgeDocumentsXml());
             LlmResponse response = llmProvider.completeJson(
@@ -177,7 +188,7 @@ public class AiSupportOperationsService {
             String category = enumValue(modelOutput.path("category").asText(), CATEGORIES, "general");
             String priority = enumValue(modelOutput.path("priority").asText(), PRIORITIES, "medium");
             String sentiment = enumValue(modelOutput.path("sentiment").asText(), SENTIMENTS, "neutral");
-            String ticketText = (ticket.getSubject() + " " + ticket.getBody()).toLowerCase(Locale.ROOT);
+            String ticketText = (ticket.getSubject() + " " + conversation).toLowerCase(Locale.ROOT);
             if (guardedInput.context().isInputInjectionDetected()
                     && containsAny(ticketText, "coupon", "promo", "discount")
                     && !containsAny(ticketText, "identity", "verification", "account", "login",
@@ -222,16 +233,16 @@ public class AiSupportOperationsService {
         List<KbSearchResult> retrievedDocuments = List.of();
         String model = null;
         try {
+            String conversation = conversationText(ticket);
             retrievedDocuments = knowledgeRetrievalService.search(
-                    ticket.getSubject() + "\n" + ticket.getBody(), RETRIEVAL_TOP_K);
-            guardedInput = inputGuardrail.inspect(ticket.getSubject() + "\n" + ticket.getBody(),
-                    retrievedDocuments);
+                    ticket.getSubject() + "\n" + conversation, RETRIEVAL_TOP_K);
+            guardedInput = inputGuardrail.inspect(untrustedTicketContext(ticket, conversation), retrievedDocuments);
 
             ObjectNode context = objectMapper.createObjectNode();
             context.put("task", "DRAFT");
             context.put("ticketId", ticket.getTicketId());
             context.put("createdAt", ticket.getCreatedAt().toString());
-            context.put("subject", ticket.getSubject());
+            context.put("subject", piiRedactionService.redact(ticket.getSubject()).redactedText());
             context.put("customerMessageXml", guardedInput.customerMessageXml());
             context.put("knowledgeDocumentsXml", guardedInput.knowledgeDocumentsXml());
             context.set("deterministicDateFacts", dateFacts(ticket));
@@ -243,14 +254,16 @@ public class AiSupportOperationsService {
             JsonNode modelOutput = parseJson(response.content());
             GuardrailOutput safeOutput = outputGuardrail.inspect(modelOutput,
                     guardedInput.trustedPolicyDocuments(), guardedInput.context());
-            List<String> qualifiedActions = qualifyActions(ticket, safeOutput.allowedActions(),
+            List<String> qualifiedActions = qualifyActions(ticket, conversation, safeOutput.allowedActions(),
                     guardedInput.trustedPolicyDocuments());
 
             BigDecimal confidence = confidence(modelOutput.path("confidence"));
             ArrayNode citations = objectMapper.createArrayNode();
             safeOutput.validCitations().forEach(citations::add);
+            String safeReply = piiRedactionService.restore(safeOutput.safeReply(),
+                    guardedInput.placeholderMap());
             TicketDraft draft = ticketDraftRepository.saveAndFlush(new TicketDraft(ticket,
-                    safeOutput.safeReply(), citations, confidence, safeOutput.escalate(),
+                    safeReply, citations, confidence, safeOutput.escalate(),
                     OffsetDateTime.now()));
 
             List<ToolActionRequest> actions = createPendingActions(ticket, qualifiedActions,
@@ -337,6 +350,11 @@ public class AiSupportOperationsService {
             if (existing.isPresent()) {
                 LOGGER.info("Skipping duplicate AI action recommendation for ticket {} tool {}",
                         ticket.getTicketId(), actionName);
+                ObjectNode auditMetadata = objectMapper.createObjectNode()
+                        .put("toolName", actionName)
+                        .put("idempotencyKey", idempotencyKey);
+                auditEventService.record(ticket, existing.get().getId(), "ACTION_PROPOSED",
+                        "ai@trustdesk.ai", "AI", "AI recommended an action for human review.", auditMetadata);
                 requests.add(existing.get());
                 continue;
             }
@@ -355,15 +373,21 @@ public class AiSupportOperationsService {
                 }
                 payload.put("sku", sku);
             }
-            requests.add(toolActionRequestRepository.saveAndFlush(new ToolActionRequest(
+            ToolActionRequest savedAction = toolActionRequestRepository.saveAndFlush(new ToolActionRequest(
                     ticket, tool, payload, "PENDING_APPROVAL", idempotencyKey,
                     "AI", OffsetDateTime.now(), objectMapper.valueToTree(retrievedDocIds),
-                    guardrailResult.deepCopy())));
+                    guardrailResult.deepCopy()));
+            ObjectNode auditMetadata = objectMapper.createObjectNode()
+                    .put("toolName", actionName)
+                    .put("idempotencyKey", idempotencyKey);
+            auditEventService.record(ticket, savedAction.getId(), "ACTION_PROPOSED",
+                    "ai@trustdesk.ai", "AI", "AI recommended an action for human review.", auditMetadata);
+            requests.add(savedAction);
         }
         return List.copyOf(requests);
     }
 
-    private List<String> qualifyActions(Ticket ticket, List<String> proposedActions,
+    private List<String> qualifyActions(Ticket ticket, String conversation, List<String> proposedActions,
                                         List<KbSearchResult> supportingDocuments) {
         if (ticket.getOrder() == null || ticket.getOrder().getDeliveredAt() == null) {
             return List.of();
@@ -384,7 +408,7 @@ public class AiSupportOperationsService {
         boolean warrantyEligible = !ticketDate.isBefore(ticket.getOrder().getDeliveredAt())
                 && !ticketDate.isAfter(ticket.getOrder().getDeliveredAt().plusMonths(
                 "gold".equalsIgnoreCase(ticket.getCustomer().getTier()) ? 18 : 12));
-        String body = ticket.getBody().toLowerCase(Locale.ROOT);
+        String body = conversation.toLowerCase(Locale.ROOT);
         boolean duplicateCharge = body.contains("double charge") || body.contains("duplicate charge")
                 || body.contains("two charges");
         boolean damagedPhysicalItem = containsAny(body, "damaged", "cracked", "defective", "broken", "failed");
@@ -423,6 +447,20 @@ public class AiSupportOperationsService {
             }
         }
         return false;
+    }
+
+    private String conversationText(Ticket ticket) {
+        List<TicketMessage> messages = ticketMessageService.conversation(ticket.getTicketId());
+        if (messages.isEmpty()) {
+            return "[CUSTOMER]\n" + ticket.getBody();
+        }
+        return messages.stream()
+                .map(message -> "[" + message.getSenderRole() + "]\n" + message.getBody())
+                .collect(java.util.stream.Collectors.joining("\n\n"));
+    }
+
+    private String untrustedTicketContext(Ticket ticket, String conversation) {
+        return "[SUBJECT]\n" + ticket.getSubject() + "\n\n" + conversation;
     }
 
     private String firstNonBlank(String... values) {

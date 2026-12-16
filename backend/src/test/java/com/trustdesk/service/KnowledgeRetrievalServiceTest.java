@@ -2,25 +2,30 @@ package com.trustdesk.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.util.List;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.trustdesk.ai.LlmProvider;
 import com.trustdesk.api.ApiException;
 import com.trustdesk.api.dto.KbSearchResult;
 import com.trustdesk.domain.KbDocument;
 import com.trustdesk.repository.KbDocumentRepository;
 import com.trustdesk.repository.KbDocumentSearchRow;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.trustdesk.security.PiiRedactionService;
 import org.junit.jupiter.api.Test;
 
 class KnowledgeRetrievalServiceTest {
 
     private final KbDocumentRepository repository = mock(KbDocumentRepository.class);
     private final LlmProvider llmProvider = mock(LlmProvider.class);
-    private final KnowledgeRetrievalService service = new KnowledgeRetrievalService(llmProvider, repository);
+    private final KnowledgeRetrievalService service = new KnowledgeRetrievalService(
+            llmProvider, repository, new PiiRedactionService());
 
     @Test
     void usesFullTextAndKeywordOverlapWhenEmbeddingsAreUnavailable() {
@@ -79,6 +84,31 @@ class KnowledgeRetrievalServiceTest {
         assertThatThrownBy(() -> service.search("policy", 5))
                 .isInstanceOf(ApiException.class)
                 .hasMessageContaining("between 1 and 4");
+    }
+
+    @Test
+    void redactsPiiBeforeSendingRetrievalQueryToEmbeddingProvider() {
+        String query = "Email jane.doe@example.com and call +1 (415) 555-2671";
+        when(repository.searchFullText(query, 20)).thenReturn(List.of());
+        when(repository.findAll()).thenReturn(List.of());
+        when(llmProvider.embed("Email <EMAIL_1> and call <PHONE_1>")).thenReturn(null);
+
+        service.search(query, 1);
+
+        verify(llmProvider).embed("Email <EMAIL_1> and call <PHONE_1>");
+    }
+
+    @Test
+    void redactsPiiBeforeSendingIndexedKnowledgeToEmbeddingProvider() {
+        KbDocument document = new KbDocument("KB-SECURITY-001", "Email jane.doe@example.com",
+                "Call +1 (415) 555-2671 for help.", "test.md", new ObjectMapper().createObjectNode());
+        when(llmProvider.embed("Email <EMAIL_1>\n\nCall <PHONE_1> for help."))
+                .thenReturn(new float[1536]);
+        when(repository.updateEmbedding(eq("KB-SECURITY-001"), anyString())).thenReturn(1);
+
+        service.indexDocument(document);
+
+        verify(llmProvider).embed("Email <EMAIL_1>\n\nCall <PHONE_1> for help.");
     }
 
     private KbDocument document(String id, String title) {
