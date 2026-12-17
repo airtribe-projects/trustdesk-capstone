@@ -100,7 +100,11 @@ public class MockLlmProvider implements LlmProvider {
         List<String> actions = new ArrayList<>();
         if (dateFacts.path("returnEligibleAtTicketCreation").asBoolean(false)
                 && containsAny(message, "damaged", "cracked", "broken", "defective")) {
-            actions.add("create_replacement_order");
+            if (containsAny(message, "refund review", "refund")) {
+                actions.add("start_refund_review");
+            } else {
+                actions.add("create_replacement_order");
+            }
         } else if (containsAny(message, "double charge", "duplicate charge", "two charges")) {
             actions.add("start_refund_review");
         }

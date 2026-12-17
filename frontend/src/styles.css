@@ -221,6 +221,17 @@ tbody tr:hover { background: #fafbff; }
 .empty-icon { margin: auto; display: grid; place-items: center; width: 48px; height: 48px; border-radius: 15px; background: #eeefff; color: #5e63cf; font-size: 24px; }
 .empty-evals h2 { margin: 18px 0 8px; }
 .empty-evals p { color: #8791a4; max-width: 390px; margin: 0 auto 18px; line-height: 1.6; }
+.inbox-heading-actions { display: flex; align-items: center; gap: 18px; }
+.new-ticket-modal { width: min(620px, 100%); }
+.modal-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.modal-heading h2 { margin: 6px 0 0; font-size: 20px; }
+.new-ticket-modal > p { margin: 10px 0 18px; font-size: 12px; }
+.new-ticket-modal form { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; }
+.new-ticket-field { display: grid; gap: 6px; color: #7d8799; font-size: 10px; font-weight: 700; }
+.new-ticket-field select, .new-ticket-field input, .new-ticket-field textarea { width: 100%; padding: 10px; color: #435068; font: inherit; font-size: 12px; }
+.new-ticket-field textarea { min-height: 105px; resize: vertical; border: 1px solid #e3e7ef; border-radius: 8px; line-height: 1.5; }
+.new-ticket-field:nth-of-type(5), .new-ticket-actions { grid-column: 1 / -1; }
+.new-ticket-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 3px; }
 .run-controls { display: flex; align-items: end; gap: 10px; }
 .run-controls label, .compare-controls label { display: grid; gap: 5px; color: #8791a4; font-size: 10px; }
 .run-controls input, .compare-controls select { min-width: 165px; padding: 10px; border: 1px solid #e3e6ee; border-radius: 8px; color: #4a566c; background: white; font: inherit; font-size: 11px; }
@@ -245,6 +256,9 @@ tbody tr:hover { background: #fafbff; }
 .login-layout { display: grid; grid-template-columns: minmax(400px, .92fr) 1.08fr; min-height: 100vh; background: white;   .run-controls, .compare-controls { align-items: stretch; flex-direction: column; }
   .run-controls label, .run-controls input, .compare-controls label, .compare-controls select { width: 100%; }
   .regression-banner { align-items: flex-start; flex-direction: column; }
+  .inbox-heading-actions { align-items: flex-end; flex-direction: column-reverse; gap: 10px; }
+  .new-ticket-modal form { grid-template-columns: 1fr; }
+  .new-ticket-field:nth-of-type(5), .new-ticket-actions { grid-column: auto; }
 }
 .login-brand-panel { position: relative; overflow: hidden; background: linear-gradient(150deg, #373e9f 0%, #555bd1 55%, #7375e6 100%); padding: 35px max(44px, calc((100vw - 1250px) / 2)); color: white; display: flex; flex-direction: column; }
 .brand-light { color: white; position: relative; z-index: 1; }

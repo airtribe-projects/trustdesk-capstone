@@ -52,6 +52,7 @@ public class DataLoaderService implements ApplicationRunner {
     private final KbDocumentRepository kbDocumentRepository;
     private final KnowledgeRetrievalService knowledgeRetrievalService;
     private final Path dataDirectory;
+    private final boolean extendedSeedEnabled;
 
     public DataLoaderService(ObjectMapper objectMapper,
                              CustomerRepository customerRepository,
@@ -61,7 +62,8 @@ public class DataLoaderService implements ApplicationRunner {
                              ToolCatalogRepository toolCatalogRepository,
                              KbDocumentRepository kbDocumentRepository,
                              KnowledgeRetrievalService knowledgeRetrievalService,
-                             @Value("${app.data.dir:../data}") String dataDirectory) {
+                             @Value("${app.data.dir:../data}") String dataDirectory,
+                             @Value("${trustdesk.seed.extended-enabled:true}") boolean extendedSeedEnabled) {
         this.objectMapper = objectMapper;
         this.customerRepository = customerRepository;
         this.orderRepository = orderRepository;
@@ -71,6 +73,7 @@ public class DataLoaderService implements ApplicationRunner {
         this.kbDocumentRepository = kbDocumentRepository;
         this.knowledgeRetrievalService = knowledgeRetrievalService;
         this.dataDirectory = Path.of(dataDirectory).toAbsolutePath().normalize();
+        this.extendedSeedEnabled = extendedSeedEnabled;
     }
 
     @Override
@@ -124,6 +127,9 @@ public class DataLoaderService implements ApplicationRunner {
         List<Ticket> savedTickets = saveAndIndex(tickets, Ticket::getTicketId, ticketRepository)
                 .values().stream().toList();
         savedTickets.forEach(ticketMessageService::ensureInitialMessage);
+        if (extendedSeedEnabled) {
+            loadExtendedDemoData(customersById, ordersById);
+        }
 
         List<ToolCatalogEntry> tools = readJsonArray("tool_actions.json", node -> new ToolCatalogEntry(
                 requiredText(node, "tool_name"),
@@ -152,6 +158,83 @@ public class DataLoaderService implements ApplicationRunner {
 
         LOGGER.info("Seed data upsert complete: customers={}, orders={}, tickets={}, tools={}, kbDocuments={}",
                 customers.size(), orders.size(), tickets.size(), tools.size(), documents.size());
+    }
+
+    private void loadExtendedDemoData(Map<String, Customer> customersById, Map<String, Order> ordersById) {
+        Path path = dataDirectory.resolve("extended_demo_data.json");
+        if (!Files.isRegularFile(path)) {
+            LOGGER.info("Extended demo seed is enabled but {} is not present; skipping", path);
+            return;
+        }
+
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(path.toFile());
+        } catch (IOException exception) {
+            throw new IllegalStateException("Unable to read extended demo seed file: " + path, exception);
+        }
+        if (root == null || !root.isObject()) {
+            throw new IllegalStateException("Extended demo seed file must contain a JSON object: " + path);
+        }
+
+        List<Customer> customers = readExtendedArray(root, "customers", node -> new Customer(
+                requiredText(node, "customer_id"),
+                requiredText(node, "name"),
+                requiredText(node, "email"),
+                requiredText(node, "tier"),
+                requiredText(node, "country"),
+                LocalDate.parse(requiredText(node, "created_at")),
+                requiredBoolean(node, "verified"),
+                requiredNode(node, "tags")));
+        customersById.putAll(saveAndIndex(customers, Customer::getCustomerId, customerRepository));
+
+        List<Order> orders = readExtendedArray(root, "orders", node -> new Order(
+                requiredText(node, "order_id"),
+                requiredReference(customersById, requiredText(node, "customer_id"), "customer"),
+                requiredText(node, "status"),
+                LocalDate.parse(requiredText(node, "placed_at")),
+                optionalDate(node, "delivered_at"),
+                optionalDate(node, "eligible_return_until"),
+                requiredDecimal(node, "total"),
+                requiredText(node, "currency"),
+                requiredText(node, "payment_status"),
+                optionalText(node, "tracking_number"),
+                requiredNode(node, "items")));
+        ordersById.putAll(saveAndIndex(orders, Order::getOrderId, orderRepository));
+
+        List<Ticket> tickets = readExtendedArray(root, "tickets", node -> new Ticket(
+                requiredText(node, "ticket_id"),
+                requiredReference(customersById, requiredText(node, "customer_id"), "customer"),
+                optionalText(node, "order_id") == null
+                        ? null
+                        : requiredReference(ordersById, requiredText(node, "order_id"), "order"),
+                requiredText(node, "channel"),
+                requiredText(node, "subject"),
+                requiredText(node, "body"),
+                OffsetDateTime.parse(requiredText(node, "created_at")),
+                requiredText(node, "status"),
+                null,
+                null,
+                null,
+                false,
+                null));
+        List<Ticket> savedTickets = saveAndIndex(tickets, Ticket::getTicketId, ticketRepository)
+                .values().stream().toList();
+        savedTickets.forEach(ticketMessageService::ensureInitialMessage);
+        LOGGER.info("Extended demo seed upsert complete: customers={}, orders={}, tickets={}",
+                customers.size(), orders.size(), tickets.size());
+    }
+
+    private <T> List<T> readExtendedArray(JsonNode root, String field, JsonNodeMapper<T> mapper) {
+        JsonNode recordsNode = root.get(field);
+        if (recordsNode == null || !recordsNode.isArray()) {
+            throw new IllegalStateException("Extended demo seed field must be a JSON array: " + field);
+        }
+        List<T> records = new ArrayList<>();
+        for (JsonNode node : recordsNode) {
+            records.add(mapper.map(node));
+        }
+        return records;
     }
 
     private List<KbDocument> readKnowledgeDocuments() {

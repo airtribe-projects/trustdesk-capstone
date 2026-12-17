@@ -4,7 +4,8 @@ import { environment } from '../../environments/environment';
 import {
   ActionApprovalResponse, ActionRejectionResponse, AiTrace, AuditEvent, DraftGenerationResponse,
   EvalRun, EvalRunAccepted, KbDocument, Page, TicketDetail, TicketMessage, TicketMessageRequest,
-  TicketSummary, TriageResponse, EvalRunSummary, EvalComparison
+  TicketSummary, TicketCreateRequest, TriageResponse, EvalRunSummary, EvalComparison,
+  CustomerWithOrders
 } from './models';
 
 @Injectable({ providedIn: 'root' })
@@ -18,6 +19,14 @@ export class ApiService {
       if (value) params = params.set(key, value);
     }
     return this.http.get<Page<TicketSummary>>(`${this.base}/tickets`, { params });
+  }
+
+  customers() {
+    return this.http.get<CustomerWithOrders[]>(`${this.base}/customers`);
+  }
+
+  createTicket(request: TicketCreateRequest) {
+    return this.http.post<TicketSummary>(`${this.base}/tickets`, request);
   }
 
   ticket(id: string) {

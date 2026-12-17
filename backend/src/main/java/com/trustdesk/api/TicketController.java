@@ -1,6 +1,7 @@
 package com.trustdesk.api;
 
 import com.trustdesk.api.dto.TicketDetailResponse;
+import com.trustdesk.api.dto.TicketCreateRequest;
 import com.trustdesk.api.dto.TicketSummaryResponse;
 import com.trustdesk.api.dto.DraftGenerationResponse;
 import com.trustdesk.api.dto.TicketMessageRequest;
@@ -10,6 +11,7 @@ import com.trustdesk.service.AiSupportOperationsService;
 import com.trustdesk.service.AiJobService;
 import com.trustdesk.service.AiJobWorker;
 import com.trustdesk.service.TicketService;
+import com.trustdesk.service.TicketCreationService;
 import com.trustdesk.service.TicketMessageService;
 import java.util.UUID;
 import java.util.List;
@@ -38,17 +40,30 @@ public class TicketController {
     private final AiJobService aiJobService;
     private final AiJobWorker aiJobWorker;
     private final TicketMessageService ticketMessageService;
+    private final TicketCreationService ticketCreationService;
 
     public TicketController(TicketService ticketService,
                             AiSupportOperationsService aiSupportOperationsService,
                             AiJobService aiJobService,
                             AiJobWorker aiJobWorker,
-                            TicketMessageService ticketMessageService) {
+                            TicketMessageService ticketMessageService,
+                            TicketCreationService ticketCreationService) {
         this.ticketService = ticketService;
         this.aiSupportOperationsService = aiSupportOperationsService;
         this.aiJobService = aiJobService;
         this.aiJobWorker = aiJobWorker;
         this.ticketMessageService = ticketMessageService;
+        this.ticketCreationService = ticketCreationService;
+    }
+
+    @PostMapping
+    public ResponseEntity<TicketSummaryResponse> create(@Valid @RequestBody TicketCreateRequest request) {
+        TicketSummaryResponse created = ticketCreationService.create(request);
+        var location = ServletUriComponentsBuilder.fromCurrentContextPath()
+                .path("/api/v1/tickets/{ticketId}")
+                .buildAndExpand(created.ticketId())
+                .toUri();
+        return ResponseEntity.created(location).body(created);
     }
 
     @GetMapping

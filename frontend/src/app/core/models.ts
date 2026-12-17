@@ -46,6 +46,18 @@ export interface Customer {
   tags: unknown;
 }
 
+export interface CustomerWithOrders extends Customer {
+  orders: Order[];
+}
+
+export interface TicketCreateRequest {
+  customerId: string;
+  orderId?: string | null;
+  channel: 'email' | 'chat' | 'web';
+  subject: string;
+  body: string;
+}
+
 export interface Order {
   orderId: string;
   customerId: string;
