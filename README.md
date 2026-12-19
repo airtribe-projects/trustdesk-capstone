@@ -12,7 +12,7 @@ TrustDesk is built with an Angular 20 standalone SPA, a Java 21 / Spring Boot 3.
 | Render backend | `https://trustdesk-backend-erkl.onrender.com/api/v1` |
 | Backend Health Check | `https://trustdesk-backend-erkl.onrender.com/actuator/health` |
 | Swagger UI | `https://trustdesk-backend-erkl.onrender.com/swagger-ui.html` |
-| Explainer video | `<add your explainer video URL>` |
+| Explainer video | `https://drive.google.com/file/d/1p9TMnbMpS5QX_1JUTZYSY4t7EdlZ9HJ1/view?usp=sharing` |
 
 > **Demo Note:** The backend runs on Render's Free tier and spins down after 15 minutes of inactivity. If the first request takes ~45–60 seconds, wait for the container to wake up and retry.
 
@@ -77,7 +77,7 @@ Set-Location backend
 mvn clean compile
 ```
 
-Flyway applies versioned schema migrations `V1`–`V7` at startup. The canonical seed files remain in `data/`; startup seeding is enabled by default. Configure `APP_DATA_DIR` to use another directory or set `APP_SEED_ENABLED=false` to disable the loader.
+Flyway applies versioned schema migrations `V1`–`V8` at startup; `V8` adds the `vip` customer tier and `web` ticket channel constraints. Startup seeding includes the canonical data and the extended demo dataset (`tkt_9001`–`tkt_9016`, 16 tickets) by default. Use the Inbox **+ New Ticket** modal to create tickets live. Configure `APP_DATA_DIR` to use another directory or set `APP_SEED_ENABLED=false` to disable the loader.
 
 ### Frontend
 
@@ -100,7 +100,7 @@ Set-Location backend
 mvn test
 ```
 
-The verified backend suite has **53 passing tests**. Tests do not require a live OpenRouter key.
+The verified backend suite has **59 passing offline JUnit/MockMvc tests**. Tests do not require a live OpenRouter key.
 
 ## 5. Environment Variables
 
